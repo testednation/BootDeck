@@ -1,5 +1,5 @@
-# WinPE 11 Disk Patcher & Persistent Installer - Build System
-VERSION := 1.0.0
+# WinPE Disk Patcher & Persistent Installer (WinPE 7-11) - Build System
+VERSION := 1.1.0
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres
@@ -11,8 +11,9 @@ DUMP32  := i686-w64-mingw32-objdump
 
 CXXLIN  := g++
 
+# Target Windows 7 SP1 (0x0601) through Windows 11 for universal WinPE 7-11 support
 WIN_COMMON := -std=c++17 -municode -mwindows -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers \
-              -Wno-unknown-pragmas -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
+              -Wno-unknown-pragmas -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -DWINVER=0x0601 \
               -O2 -s -fno-exceptions -fno-rtti -static -static-libgcc -static-libstdc++ \
               -Wl,--dynamicbase -Wl,--nxcompat
 
@@ -27,8 +28,12 @@ build/WinPEPersistSvc.exe: src/winpe_persist_svc.cpp
 	@mkdir -p build
 	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va $< -o $@ $(SVC_LIBS)
 
-src/embedded_persist_svc.h: build/WinPEPersistSvc.exe
-	python3 -c 'data=open("$<","rb").read(); f=open("$@","w"); f.write("// Auto-generated\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\nstatic const size_t kEmbeddedPersistSvcSize = %d;\nstatic const uint8_t kEmbeddedPersistSvcData[] = {\n" % len(data)); [f.write("    "+", ".join("0x%02X"%b for b in data[i:i+16])+",\n") for i in range(0,len(data),16)]; f.write("};\n")'
+build/WinPEPersistSvc32.exe: src/winpe_persist_svc.cpp
+	@mkdir -p build
+	$(CXX32) $(WIN_COMMON) $< -o $@ $(SVC_LIBS)
+
+src/embedded_persist_svc.h: build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
+	python3 -c 'd64=open("build/WinPEPersistSvc.exe","rb").read(); d32=open("build/WinPEPersistSvc32.exe","rb").read(); f=open("$@","w"); f.write("// Auto-generated x64 + x86 WinPEPersistSvc payloads\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"); f.write("static const size_t kEmbeddedPersistSvcSize = %d;\nstatic const uint8_t kEmbeddedPersistSvcData[] = {\n" % len(d64)); [f.write("    "+", ".join("0x%02X"%b for b in d64[i:i+16])+",\n") for i in range(0,len(d64),16)]; f.write("};\n"); f.write("static const size_t kEmbeddedPersistSvc32Size = %d;\nstatic const uint8_t kEmbeddedPersistSvc32Data[] = {\n" % len(d32)); [f.write("    "+", ".join("0x%02X"%b for b in d32[i:i+16])+",\n") for i in range(0,len(d32),16)]; f.write("};\n")'
 
 build/obj-x64/app.res: res/app.rc res/app.manifest
 	@mkdir -p build/obj-x64
@@ -52,25 +57,27 @@ build/winpe11-patcher-linux: src/linux_cli.cpp src/patcher_core.h src/wim_parser
 	@mkdir -p build
 	$(CXXLIN) -std=c++17 -Wall -Wextra -Wno-unused-parameter -O2 src/linux_cli.cpp -lhivex -o $@
 
-audit: build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe
+audit: build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
 	@echo "=== PE Zero-Dependency Import Audit ==="
 	@! $(DUMP64) -p build/WinPE11DiskPatcher.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
 	@! $(DUMP32) -p build/WinPE11DiskPatcher32.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
 	@! $(DUMP64) -p build/WinPEPersistSvc.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
-	@echo "[PASS] Zero non-Windows DLL dependencies across x64, x86, and WinPEPersistSvc."
+	@! $(DUMP32) -p build/WinPEPersistSvc32.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
+	@echo "[PASS] Zero non-Windows DLL dependencies across x64, x86, and WinPEPersistSvc (x64 + x86)."
 
 test: build/winpe11-patcher-linux
 	./build/winpe11-patcher-linux --self-test
 
 dist: all
 	@rm -rf build/dist && mkdir -p build/dist/WinPE11DiskPatcher-$(VERSION)
-	cp build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe README.md build/dist/WinPE11DiskPatcher-$(VERSION)/
+	cp build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe README.md build/dist/WinPE11DiskPatcher-$(VERSION)/
 	cp build/WinPE11DiskPatcher-$(VERSION)-x64.exe build/dist/
 	cp build/WinPE11DiskPatcher-$(VERSION)-x86.exe build/dist/
 	cp build/WinPEPersistSvc.exe build/dist/WinPEPersistSvc-$(VERSION)-x64.exe
+	cp build/WinPEPersistSvc32.exe build/dist/WinPEPersistSvc-$(VERSION)-x86.exe
 	cp build/winpe11-patcher-linux build/dist/winpe11-patcher-linux-$(VERSION)-x64
 	cd build/dist/WinPE11DiskPatcher-$(VERSION) && zip -r9 ../WinPE11DiskPatcher-$(VERSION).zip .
-	cd build/dist && sha256sum WinPE11DiskPatcher-$(VERSION).zip WinPE11DiskPatcher-$(VERSION)-x64.exe WinPE11DiskPatcher-$(VERSION)-x86.exe WinPEPersistSvc-$(VERSION)-x64.exe winpe11-patcher-linux-$(VERSION)-x64 > SHA256SUMS.txt
+	cd build/dist && sha256sum WinPE11DiskPatcher-$(VERSION).zip WinPE11DiskPatcher-$(VERSION)-x64.exe WinPE11DiskPatcher-$(VERSION)-x86.exe WinPEPersistSvc-$(VERSION)-x64.exe WinPEPersistSvc-$(VERSION)-x86.exe winpe11-patcher-linux-$(VERSION)-x64 > SHA256SUMS.txt
 	cat build/dist/SHA256SUMS.txt
 
 clean:

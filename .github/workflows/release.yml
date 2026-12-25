@@ -78,6 +78,7 @@ jobs:
             "build\dist\WinPE11DiskPatcher-$ver-x64.exe",
             "build\dist\WinPE11DiskPatcher-$ver-x86.exe",
             "build\dist\WinPEPersistSvc-$ver-x64.exe",
+            "build\dist\WinPEPersistSvc-$ver-x86.exe",
             "build\dist\winpe11-patcher-linux-$ver-x64",
             "build\dist\SHA256SUMS.txt"
           )
@@ -85,5 +86,5 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @assets --clobber
           } else {
-            gh release create $tag @assets --title "WinPE 11 Disk Patcher $ver" --generate-notes
+            gh release create $tag @assets --title "WinPE Disk Patcher $ver (WinPE 7-11 / HBCD / Strelec / Xemom1)" --generate-notes
           }

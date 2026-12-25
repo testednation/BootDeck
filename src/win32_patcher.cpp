@@ -1,4 +1,6 @@
-// win32_patcher.cpp - Native Win32 implementation of WinPE 11 Flat-Boot Disk Installer & Patcher
+// win32_patcher.cpp - Native Win32 implementation of Universal WinPE 7-11 Flat-Boot Disk Installer & Patcher
+// Supports WinPE 3.x (Win7), 4.0 (Win8), 5.x (Win8.1), 10, 11 (x64 & x86)
+// and custom distros: Hiren's BootCD PE (HBCD_PE), Sergei Strelec (SSTR), Xemom1, Win10XPE/PhoenixPE, Gandalf, MediCat, Win7PE SE.
 #ifdef _WIN32
 
 #define WIN32_LEAN_AND_MEAN
@@ -59,6 +61,10 @@ static bool DirExistsW(const std::wstring& p) {
     return (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY));
 }
 
+static bool PathExistsW(const std::wstring& p) {
+    return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
 static std::wstring NormalizeRootW(const std::wstring& p) {
     std::wstring r = p;
     while (r.size() > 3 && (r.back() == L'\\' || r.back() == L'/')) r.pop_back();
@@ -70,6 +76,15 @@ static std::wstring JoinPathW(const std::wstring& a, const std::wstring& b) {
     if (a.empty()) return b;
     if (a.back() == L'\\' || a.back() == L'/') return a + b;
     return a + L"\\" + b;
+}
+
+static std::wstring ParentDirW(const std::wstring& p) {
+    std::wstring r = p;
+    while (r.size() > 3 && (r.back() == L'\\' || r.back() == L'/')) r.pop_back();
+    size_t pos = r.find_last_of(L"\\/");
+    if (pos == std::wstring::npos) return L"";
+    if (pos <= 2 && r.size() >= 2 && r[1] == L':') return r.substr(0, pos + 1);
+    return r.substr(0, pos);
 }
 
 static DWORD RunCmdCapture(const std::wstring& cmdLine, LogCallback onLog) {
@@ -150,11 +165,45 @@ static bool DeleteTreeW(const std::wstring& path) {
     return RemoveDirectoryW(path.c_str()) != FALSE;
 }
 
+static bool CopyTreeW(const std::wstring& src, const std::wstring& dst) {
+    DWORD a = GetFileAttributesW(src.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return false;
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        return CopyFileW(src.c_str(), dst.c_str(), FALSE) != FALSE;
+    }
+    CreateDirectoryW(dst.c_str(), NULL);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((src + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return true;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring sChild = src + L"\\" + fd.cFileName;
+        std::wstring dChild = dst + L"\\" + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            CopyTreeW(sChild, dChild);
+        } else {
+            CopyFileW(sChild.c_str(), dChild.c_str(), FALSE);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return true;
+}
+
 static bool SetOfflineRegDword(HKEY hHive, const wchar_t* subKey, const wchar_t* valName, DWORD val) {
     HKEY hKey = NULL;
     if (RegCreateKeyExW(hHive, subKey, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
         return false;
     LONG rc = RegSetValueExW(hKey, valName, 0, REG_DWORD, (const BYTE*)&val, sizeof(val));
+    RegCloseKey(hKey);
+    return rc == ERROR_SUCCESS;
+}
+
+static bool SetOfflineRegSz(HKEY hHive, const wchar_t* subKey, const wchar_t* valName, const wchar_t* val) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExW(hHive, subKey, 0, NULL, 0, KEY_WRITE, NULL, &hKey, NULL) != ERROR_SUCCESS)
+        return false;
+    DWORD cb = (DWORD)((wcslen(val) + 1) * sizeof(wchar_t));
+    LONG rc = RegSetValueExW(hKey, valName, 0, REG_SZ, (const BYTE*)val, cb);
     RegCloseKey(hKey);
     return rc == ERROR_SUCCESS;
 }
@@ -169,6 +218,144 @@ static bool SetOfflineRegMultiSzEmpty(HKEY hHive, const wchar_t* subKey, const w
     return rc == ERROR_SUCCESS;
 }
 
+static std::wstring FindSourceIsoRootW(const std::wstring& srcWimW) {
+    std::wstring dir = ParentDirW(srcWimW);
+    if (dir.empty()) return L"";
+    // If WIM is inside ...\sources\boot.wim or ...\SSTR\strelec*.wim, check parent folder too
+    size_t pos = dir.find_last_of(L"\\/");
+    std::wstring leaf = (pos == std::wstring::npos) ? dir : dir.substr(pos + 1);
+    if (_wcsicmp(leaf.c_str(), L"sources") == 0 || _wcsicmp(leaf.c_str(), L"SSTR") == 0 ||
+        _wcsicmp(leaf.c_str(), L"boot") == 0 || _wcsicmp(leaf.c_str(), L"casper") == 0) {
+        std::wstring parent = ParentDirW(dir);
+        if (!parent.empty()) return parent;
+    }
+    return dir;
+}
+
+static void ScanCompanionItemsW(const std::wstring& isoRoot, DetectedWinPeProfile& prof) {
+    if (isoRoot.empty() || !DirExistsW(isoRoot)) return;
+    static const wchar_t* kCompanions[] = {
+        L"HBCD_PE.ini", L"CdUsb.y", L"Programs", L"PEPrograms",
+        L"MInst", L"SSTR\\MInst", L"Apps", L"Tools", L"PortableApps", L"HBCD"
+    };
+    for (const wchar_t* item : kCompanions) {
+        if (PathExistsW(JoinPathW(isoRoot, item))) {
+            std::string utf8 = WideToUtf8(item);
+            prof.companionItems.push_back(utf8);
+            if (_wcsicmp(item, L"HBCD_PE.ini") == 0 || _wcsicmp(item, L"HBCD") == 0) {
+                prof.distro = WinPeDistro::HirensBootCdPe;
+                prof.distroLabel = WinPeDistroLabel(prof.distro);
+                prof.usesYDriveTools = true;
+            } else if (_wcsicmp(item, L"SSTR\\MInst") == 0 || _wcsicmp(item, L"MInst") == 0) {
+                if (prof.distro == WinPeDistro::GenericAdk) {
+                    prof.distro = WinPeDistro::SergeiStrelec;
+                    prof.distroLabel = WinPeDistroLabel(prof.distro);
+                }
+                prof.usesYDriveTools = true;
+            } else if (_wcsicmp(item, L"CdUsb.y") == 0 || _wcsicmp(item, L"Programs") == 0 ||
+                       _wcsicmp(item, L"PEPrograms") == 0) {
+                if (prof.distro == WinPeDistro::GenericAdk) {
+                    prof.distro = WinPeDistro::WinXpePhoenix;
+                    prof.distroLabel = WinPeDistroLabel(prof.distro);
+                }
+                prof.usesYDriveTools = true;
+            }
+        }
+    }
+}
+
+static void RefineProfileFromInstalledDirW(const std::wstring& root, DetectedWinPeProfile& prof) {
+    // 1. Detect real PE architecture from winload.exe / winload.efi / ntoskrnl.exe
+    const wchar_t* peCandidates[] = {
+        L"Windows\\System32\\winload.exe",
+        L"Windows\\System32\\winload.efi",
+        L"Windows\\System32\\ntoskrnl.exe"
+    };
+    for (const wchar_t* rel : peCandidates) {
+        std::wstring fp = JoinPathW(root, rel);
+        if (FileExistsW(fp)) {
+            int arch = DetectPeMachineArch(WideToUtf8(fp).c_str());
+            if (arch >= 0) {
+                prof.archCode = arch;
+                prof.archLabel = (arch == 0) ? "x86 (i386)" : (arch == 12 ? "ARM64" : "x64 (amd64)");
+                break;
+            }
+        }
+    }
+
+    // 2. Detect OS build from offline SOFTWARE hive if generation is still unknown
+    if (prof.generation == WinPeGeneration::Unknown) {
+        std::wstring swHive = JoinPathW(root, L"Windows\\System32\\config\\SOFTWARE");
+        if (FileExistsW(swHive)) {
+            EnablePriv(SE_BACKUP_NAME);
+            EnablePriv(SE_RESTORE_NAME);
+            const wchar_t* kTmpSw = L"WPP_DETECT_SW";
+            RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kTmpSw);
+            if (RegLoadKeyW(HKEY_LOCAL_MACHINE, kTmpSw, swHive.c_str()) == ERROR_SUCCESS) {
+                HKEY hKey = NULL;
+                if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"WPP_DETECT_SW\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+                    wchar_t bldStr[64] = {}, verStr[64] = {};
+                    DWORD cb = sizeof(bldStr);
+                    RegGetValueW(hKey, NULL, L"CurrentBuildNumber", RRF_RT_REG_SZ, NULL, bldStr, &cb);
+                    cb = sizeof(verStr);
+                    RegGetValueW(hKey, NULL, L"CurrentVersion", RRF_RT_REG_SZ, NULL, verStr, &cb);
+                    uint32_t build = (uint32_t)_wtoi(bldStr);
+                    uint32_t maj = 0, min = 0;
+                    if (swscanf(verStr, L"%u.%u", &maj, &min) != 2) { maj = 0; min = 0; }
+                    if (build >= 10240) maj = 10;
+                    prof.buildNumber = build;
+                    prof.generation  = ClassifyWinPeGeneration(maj, min, build);
+                    prof.osLabel     = WinPeGenerationLabel(prof.generation, build);
+                    RegCloseKey(hKey);
+                }
+                RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kTmpSw);
+            }
+        }
+    }
+
+    // 3. Detect custom WinPE distro signatures inside the installed directory
+    if (FileExistsW(JoinPathW(root, L"HBCD_PE.ini")) || DirExistsW(JoinPathW(root, L"HBCD")) ||
+        FileExistsW(JoinPathW(root, L"Windows\\System32\\HBCD_PE.ini"))) {
+        prof.distro = WinPeDistro::HirensBootCdPe;
+        prof.usesYDriveTools = true;
+    } else if (DirExistsW(JoinPathW(root, L"SSTR\\MInst")) || FileExistsW(JoinPathW(root, L"Windows\\System32\\MInst.exe"))) {
+        prof.distro = WinPeDistro::SergeiStrelec;
+        prof.usesYDriveTools = true;
+    } else if (prof.distro == WinPeDistro::GenericAdk) {
+        if (FileExistsW(JoinPathW(root, L"Windows\\System32\\PEShell.exe")) &&
+            (prof.generation == WinPeGeneration::Win7_PE3 || prof.generation == WinPeGeneration::Win8_PE4 || prof.generation == WinPeGeneration::Win81_PE5)) {
+            prof.distro = WinPeDistro::Win78PeSe;
+        } else if (FileExistsW(JoinPathW(root, L"Windows\\System32\\WinXShell.exe")) ||
+                   FileExistsW(JoinPathW(root, L"Windows\\System32\\PECMD.exe"))) {
+            prof.distro = WinPeDistro::WinXpePhoenix;
+            prof.usesYDriveTools = true;
+        }
+    }
+
+    prof.distroLabel       = WinPeDistroLabel(prof.distro);
+    prof.supportsCompactOs = (prof.generation == WinPeGeneration::Win10_PE10 ||
+                              prof.generation == WinPeGeneration::Win11_PE11 ||
+                              prof.generation == WinPeGeneration::Unknown);
+    prof.supportsUefi      = !(prof.generation == WinPeGeneration::Win7_PE3 && prof.archCode == 0);
+    prof.needsLegacyAhci   = (prof.generation == WinPeGeneration::Win7_PE3);
+}
+
+DetectedWinPeProfile InspectWinPeTargetOrSource(const std::string& pathUtf8, int wimIndex) {
+    DetectedWinPeProfile prof;
+    std::wstring pathW = Utf8ToWide(pathUtf8);
+    if (DirExistsW(pathW)) {
+        RefineProfileFromInstalledDirW(NormalizeRootW(pathW), prof);
+        ScanCompanionItemsW(NormalizeRootW(pathW), prof);
+        return prof;
+    }
+    WimInfo wim = ParseWimFile(pathUtf8.c_str());
+    if (wim.valid) {
+        prof = DetectWinPeProfileFromWim(wim, wimIndex, pathUtf8);
+        ScanCompanionItemsW(FindSourceIsoRootW(pathW), prof);
+    }
+    return prof;
+}
+
 std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUtf8, bool checkBcd) {
     std::vector<AuditCheckItem> items;
     std::wstring root = NormalizeRootW(Utf8ToWide(targetRootUtf8));
@@ -181,24 +368,36 @@ std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUt
         items.push_back(it);
     };
 
-    bool hasWinload = FileExistsW(JoinPathW(root, L"Windows\\System32\\winload.efi")) ||
-                      FileExistsW(JoinPathW(root, L"Windows\\System32\\Boot\\winload.efi"));
-    add("Windows 11 OS Loader (winload.efi)", hasWinload,
-        hasWinload ? "Found winload.efi" : "Missing Windows\\System32\\winload.efi");
+    DetectedWinPeProfile prof = InspectWinPeTargetOrSource(targetRootUtf8, 1);
+    add("Detected WinPE Profile", true,
+        prof.osLabel + " [" + prof.archLabel + "] - " + prof.distroLabel);
+
+    bool hasEfi  = FileExistsW(JoinPathW(root, L"Windows\\System32\\winload.efi")) ||
+                   FileExistsW(JoinPathW(root, L"Windows\\System32\\Boot\\winload.efi"));
+    bool hasBios = FileExistsW(JoinPathW(root, L"Windows\\System32\\winload.exe")) ||
+                   FileExistsW(JoinPathW(root, L"Windows\\System32\\Boot\\winload.exe"));
+    bool hasLoader = hasEfi || hasBios;
+    add("Windows OS Loader (winload.efi / winload.exe)", hasLoader,
+        hasLoader ? (std::string(hasEfi ? "UEFI winload.efi " : "") + (hasBios ? "BIOS winload.exe" : ""))
+                  : "Missing Windows\\System32\\winload.efi/.exe");
 
     bool hasSysHive = FileExistsW(JoinPathW(root, L"Windows\\System32\\config\\SYSTEM"));
     add("SYSTEM Registry Hive", hasSysHive,
         hasSysHive ? "Present in System32\\config\\SYSTEM" : "Missing SYSTEM hive");
 
-    bool hasPersistSvc = FileExistsW(JoinPathW(root, L"Windows\\System32\\WinPEPersistSvc.exe"));
-    add("WinPEPersistSvc.exe Daemon", hasPersistSvc,
-        hasPersistSvc ? "Installed in Windows\\System32\\WinPEPersistSvc.exe" : "Not installed");
+    std::wstring svcPath = JoinPathW(root, L"Windows\\System32\\WinPEPersistSvc.exe");
+    bool hasPersistSvc = FileExistsW(svcPath);
+    int svcArch = hasPersistSvc ? DetectPeMachineArch(WideToUtf8(svcPath).c_str()) : -1;
+    bool archMatch = hasPersistSvc && (svcArch == prof.archCode || prof.archCode < 0);
+    add("WinPEPersistSvc.exe Daemon (Arch-Matched)", hasPersistSvc && archMatch,
+        hasPersistSvc ? (std::string("Installed (") + (svcArch == 0 ? "x86" : "x64") +
+                         (archMatch ? ", matches target OS)" : ", ARCH MISMATCH!)"))
+                      : "Not installed");
 
     bool hasWinpeshl = FileExistsW(JoinPathW(root, L"Windows\\System32\\winpeshl.ini"));
     add("winpeshl.ini Shell Chain", hasWinpeshl,
         hasWinpeshl ? "Configured to launch WinPEPersistSvc.exe" : "Missing winpeshl.ini");
 
-    // Verify offline SYSTEM hive settings (fbwf disabled + Setup intact)
     EnablePriv(SE_BACKUP_NAME);
     EnablePriv(SE_RESTORE_NAME);
     const wchar_t* kTmpMount = L"WPP_AUDIT_SYS";
@@ -210,10 +409,13 @@ std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUt
             HKEY hRoot = NULL;
             if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kTmpMount, 0, KEY_READ, &hRoot) == ERROR_SUCCESS) {
                 DWORD fbwfStart = 99, cb = sizeof(DWORD);
-                bool fbwfOk = (RegGetValueW(hRoot, L"ControlSet001\\Services\\fbwf", L"Start",
-                                            RRF_RT_REG_DWORD, NULL, &fbwfStart, &cb) == ERROR_SUCCESS && fbwfStart == 4);
+                LONG fbwfRc = RegGetValueW(hRoot, L"ControlSet001\\Services\\fbwf", L"Start",
+                                           RRF_RT_REG_DWORD, NULL, &fbwfStart, &cb);
+                bool fbwfOk = (fbwfRc != ERROR_SUCCESS || fbwfStart == 4);
                 add("FBWF Write Filter Disabled", fbwfOk,
-                    fbwfOk ? "ControlSet001\\Services\\fbwf\\Start = 4 (Disabled)" : "FBWF not disabled (writes may be volatile)");
+                    (fbwfRc != ERROR_SUCCESS) ? "fbwf service absent (direct NTFS writes)"
+                    : (fbwfStart == 4 ? "ControlSet001\\Services\\fbwf\\Start = 4 (Disabled)"
+                                      : "FBWF not disabled (writes may be volatile)"));
 
                 DWORD setupInProg = 0; cb = sizeof(DWORD);
                 bool setupOk = (RegGetValueW(hRoot, L"Setup", L"SystemSetupInProgress",
@@ -253,8 +455,23 @@ PatchResult ExecuteInstallAndPatch(
     std::wstring targetRoot = NormalizeRootW(Utf8ToWide(opts.targetPath));
     std::wstring srcPathW = Utf8ToWide(opts.sourcePath);
 
-    log("=== WinPE 11 Disk Patcher v" WPP_VERSION_STR " ===");
-    prog(5, "Validating source & target...");
+    log("=== WinPE Disk Patcher v" WPP_VERSION_STR " (WinPE 7-11 / HBCD / Strelec / Xemom1) ===");
+    prog(5, "Validating source & detecting WinPE 7-11 / distro profile...");
+
+    DetectedWinPeProfile prof;
+    if (opts.targetMode != InstallTargetMode::PatchExistingDir) {
+        prof = InspectWinPeTargetOrSource(opts.sourcePath, opts.wimIndex);
+    } else {
+        prof = InspectWinPeTargetOrSource(opts.targetPath, opts.wimIndex);
+    }
+    log("[INFO] Detected OS     : " + prof.osLabel + " [" + prof.archLabel + "]");
+    log("[INFO] Detected Distro : " + prof.distroLabel);
+
+    bool useCompact = opts.enableCompactOs;
+    if (useCompact && !prof.supportsCompactOs) {
+        useCompact = false;
+        log("[WARN] CompactOS (/Compact) is unsupported on Windows 7/8/8.1 (Build < 10240) - auto-disabled.");
+    }
 
     // Step 1: If ApplyToPartition or CreateBootVhd, apply WIM first
     if (opts.targetMode == InstallTargetMode::ApplyToPartition) {
@@ -272,7 +489,7 @@ PatchResult ExecuteInstallAndPatch(
         _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
             L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"%s\"",
             srcPathW.c_str(), opts.wimIndex, targetRoot.c_str());
-        if (opts.enableCompactOs) {
+        if (useCompact) {
             wcscat_s(cmd, L" /Compact");
         }
         DWORD rc = RunCmdCapture(cmd, onLog);
@@ -283,23 +500,37 @@ PatchResult ExecuteInstallAndPatch(
         }
         log("[OK] WIM applied cleanly to " + opts.targetPath);
     } else if (opts.targetMode == InstallTargetMode::CreateBootVhd) {
-        prog(10, "Creating GPT VHDX via diskpart...");
+        prog(10, "Creating VHDX virtual disk via diskpart...");
         wchar_t tmpScript[MAX_PATH];
         GetTempPathW(MAX_PATH, tmpScript);
         wcscat_s(tmpScript, L"wpp_vhd_create.txt");
         char scriptBuf[2048];
-        snprintf(scriptBuf, sizeof(scriptBuf),
-            "create vdisk file=\"%s\" maximum=%d type=expandable\r\n"
-            "select vdisk file=\"%s\"\r\n"
-            "attach vdisk\r\n"
-            "convert gpt\r\n"
-            "create partition efi size=100\r\n"
-            "format quick fs=fat32 label=\"ESP\"\r\n"
-            "assign letter=W\r\n"
-            "create partition primary\r\n"
-            "format quick fs=ntfs label=\"WinPE11Disk\"\r\n"
-            "assign letter=V\r\n",
-            opts.targetPath.c_str(), opts.vhdSizeMb, opts.targetPath.c_str());
+        if (prof.supportsUefi) {
+            snprintf(scriptBuf, sizeof(scriptBuf),
+                "create vdisk file=\"%s\" maximum=%d type=expandable\r\n"
+                "select vdisk file=\"%s\"\r\n"
+                "attach vdisk\r\n"
+                "convert gpt\r\n"
+                "create partition efi size=100\r\n"
+                "format quick fs=fat32 label=\"ESP\"\r\n"
+                "assign letter=W\r\n"
+                "create partition primary\r\n"
+                "format quick fs=ntfs label=\"WinPEDisk\"\r\n"
+                "assign letter=V\r\n",
+                opts.targetPath.c_str(), opts.vhdSizeMb, opts.targetPath.c_str());
+        } else {
+            // Win7 x86 PE is Legacy BIOS MBR
+            snprintf(scriptBuf, sizeof(scriptBuf),
+                "create vdisk file=\"%s\" maximum=%d type=expandable\r\n"
+                "select vdisk file=\"%s\"\r\n"
+                "attach vdisk\r\n"
+                "convert mbr\r\n"
+                "create partition primary\r\n"
+                "active\r\n"
+                "format quick fs=ntfs label=\"WinPEDisk\"\r\n"
+                "assign letter=V\r\n",
+                opts.targetPath.c_str(), opts.vhdSizeMb, opts.targetPath.c_str());
+        }
         WriteBytesToFileW(tmpScript, (const uint8_t*)scriptBuf, strlen(scriptBuf));
         DWORD rc = RunCmdCapture(std::wstring(L"diskpart.exe /s \"") + tmpScript + L"\"", onLog);
         DeleteFileW(tmpScript);
@@ -313,7 +544,7 @@ PatchResult ExecuteInstallAndPatch(
         wchar_t cmd[2048];
         _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
             L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"V:\\\"%s",
-            srcPathW.c_str(), opts.wimIndex, opts.enableCompactOs ? L" /Compact" : L"");
+            srcPathW.c_str(), opts.wimIndex, useCompact ? L" /Compact" : L"");
         rc = RunCmdCapture(cmd, onLog);
         if (rc != 0) {
             res.summary = "DISM /Apply-Image into VHD failed (code " + std::to_string(rc) + ")";
@@ -322,8 +553,34 @@ PatchResult ExecuteInstallAndPatch(
         }
     }
 
+    // Refine profile from applied filesystem (confirms exact PE arch, OS build, and custom distro markers)
+    RefineProfileFromInstalledDirW(targetRoot, prof);
+    res.profile = prof;
+
+    // Step 1b: Copy HBCD / Sergei Strelec / Win10XPE / PhoenixPE external ISO companion folders
+    if (opts.copyCompanionFolders && opts.targetMode != InstallTargetMode::PatchExistingDir && !prof.companionItems.empty()) {
+        prog(42, "Copying HBCD / Strelec / XPE companion folders to target disk...");
+        std::wstring isoRoot = FindSourceIsoRootW(srcPathW);
+        int copiedCount = 0;
+        for (const std::string& itemUtf8 : prof.companionItems) {
+            std::wstring relW = Utf8ToWide(itemUtf8);
+            std::wstring srcItem = JoinPathW(isoRoot, relW);
+            std::wstring dstItem = JoinPathW(targetRoot, relW);
+            // Ensure parent directory exists for nested items like SSTR\MInst
+            std::wstring dstParent = ParentDirW(dstItem);
+            if (!dstParent.empty() && !DirExistsW(dstParent)) CreateDirectoryW(dstParent.c_str(), NULL);
+            if (CopyTreeW(srcItem, dstItem)) {
+                log("[OK] Copied companion item: " + itemUtf8);
+                copiedCount++;
+            }
+        }
+        if (copiedCount > 0) {
+            log("[OK] Copied " + std::to_string(copiedCount) + " external distro companion item(s) for standalone disk boot");
+        }
+    }
+
     // Step 2: Patch offline SYSTEM registry hive
-    prog(50, "Patching offline SYSTEM registry hive...");
+    prog(52, "Patching offline SYSTEM registry hive (Win7-11 compatible)...");
     std::wstring sysHive = JoinPathW(targetRoot, L"Windows\\System32\\config\\SYSTEM");
     if (!FileExistsW(sysHive)) {
         res.summary = "Target does not contain Windows\\System32\\config\\SYSTEM";
@@ -340,20 +597,24 @@ PatchResult ExecuteInstallAndPatch(
         return res;
     }
 
+    std::string preservedCmdLine;
     HKEY hSys = NULL;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kMountName, 0, KEY_ALL_ACCESS, &hSys) == ERROR_SUCCESS) {
         if (opts.disableFbwf) {
             if (SetOfflineRegDword(hSys, L"ControlSet001\\Services\\fbwf", L"Start", 4))
                 log("[OK] Disabled FBWF write filter (ControlSet001\\Services\\fbwf\\Start = 4)");
             else
-                log("[WARN] Could not set fbwf\\Start = 4 (service may not exist in image)");
+                log("[INFO] fbwf service not present in image (writes go directly to NTFS)");
         }
 
         if (opts.enforceBootStorage) {
+            // Complete Win7 (msahci/iaStor/nvstor/ide) + Win8-11 (storahci/stornvme/UASPStor/VM) boot storage matrix
             const wchar_t* bootDrvs[] = {
-                L"storahci", L"stornvme", L"disk", L"partmgr", L"volmgr",
-                L"volmgrx", L"volsnap", L"mountmgr", L"pci", L"acpi",
-                L"intelide", L"atapi", L"pciide"
+                L"storahci", L"stornvme", L"msahci", L"iaStor", L"iaStorV", L"nvstor",
+                L"amdide", L"viaide", L"intelide", L"pciide", L"atapi", L"ataport", L"LSI_SAS",
+                L"UASPStor", L"vmbus", L"storvsc", L"viostor", L"vioscsi",
+                L"disk", L"partmgr", L"volmgr", L"volmgrx", L"volsnap", L"mountmgr",
+                L"pci", L"acpi", L"ntfs"
             };
             int patchedDrvs = 0;
             for (const wchar_t* drv : bootDrvs) {
@@ -367,18 +628,16 @@ PatchResult ExecuteInstallAndPatch(
                     patchedDrvs++;
                 }
             }
-            log("[OK] Guaranteed SERVICE_BOOT_START (Start=0) on " + std::to_string(patchedDrvs) + " storage/bus drivers");
+            log("[OK] Guaranteed SERVICE_BOOT_START (Start=0) on " + std::to_string(patchedDrvs) + " Win7-11 storage/bus drivers");
         }
 
         if (opts.mapXDriveCompat) {
-            // Runtime X:\ compatibility is handled dynamically by WinPEPersistSvc::EnsureXDriveMapping()
-            // so we never shadow the native flat-boot X: volume (which causes 0xc000021a on reboot).
             HKEY hDos = NULL;
             if (RegOpenKeyExW(hSys, L"ControlSet001\\Control\\Session Manager\\DOS Devices", 0, KEY_WRITE, &hDos) == ERROR_SUCCESS) {
                 RegDeleteValueW(hDos, L"X:");
                 RegCloseKey(hDos);
             }
-            log("[OK] Configured dynamic runtime X:\\ compatibility (no static DOS Devices conflict)");
+            log("[OK] Enabled dynamic runtime X:\\ & Y:\\ drive mapping (zero static DOS Devices conflict)");
         }
 
         if (opts.disablePagefile) {
@@ -386,23 +645,48 @@ PatchResult ExecuteInstallAndPatch(
             log("[OK] Disabled pagefile.sys creation for compact disk footprint");
         }
 
+        // Preserve non-winpeshl SYSTEM\Setup\CmdLine (used by Win7PE SE, Win8PE SE, older HBCD, Gandalf)
+        if (opts.installPersistSvc) {
+            wchar_t origCmd[512] = {};
+            DWORD cb = sizeof(origCmd);
+            if (RegGetValueW(hSys, L"Setup", L"CmdLine", RRF_RT_REG_SZ, NULL, origCmd, &cb) == ERROR_SUCCESS) {
+                std::string cmdUtf8 = WideToUtf8(origCmd);
+                std::string lo = ToLowerAscii(cmdUtf8);
+                if (!cmdUtf8.empty() && lo.find("winpeshl") == std::string::npos && lo.find("winpepersistsvc") == std::string::npos) {
+                    preservedCmdLine = cmdUtf8;
+                    SetOfflineRegSz(hSys, L"Setup", L"CmdLine", L"winpeshl.exe");
+                    log("[OK] Chained custom SYSTEM\\Setup\\CmdLine ('" + preservedCmdLine + "') via winpeshl.exe -> WinPEPersistSvc");
+                }
+            }
+        }
+
         RegFlushKey(hSys);
         RegCloseKey(hSys);
     }
     RegUnLoadKeyW(HKEY_LOCAL_MACHINE, kMountName);
 
-    // Step 3: Inject WinPEPersistSvc.exe & chain winpeshl.ini
+    // Step 3: Inject arch-matched WinPEPersistSvc.exe (x64 or x86) & chain winpeshl.ini
     if (opts.installPersistSvc) {
-        prog(68, "Installing embedded WinPEPersistSvc.exe & chaining winpeshl.ini...");
+        prog(68, "Installing arch-matched WinPEPersistSvc.exe & chaining shell...");
+        bool isX86 = (prof.archCode == 0);
+        const uint8_t* svcBytes = isX86 ? kEmbeddedPersistSvc32Data : kEmbeddedPersistSvcData;
+        size_t         svcSize  = isX86 ? kEmbeddedPersistSvc32Size : kEmbeddedPersistSvcSize;
+
         std::wstring svcDest = JoinPathW(targetRoot, L"Windows\\System32\\WinPEPersistSvc.exe");
-        if (!WriteBytesToFileW(svcDest, kEmbeddedPersistSvcData, kEmbeddedPersistSvcSize)) {
+        if (!WriteBytesToFileW(svcDest, svcBytes, svcSize)) {
             res.summary = "Failed to write WinPEPersistSvc.exe to target";
             log("[ERROR] " + res.summary);
             return res;
         }
-        log("[OK] Installed WinPEPersistSvc.exe (" + std::to_string(kEmbeddedPersistSvcSize) + " bytes)");
+        log(std::string("[OK] Installed WinPEPersistSvc.exe (") + (isX86 ? "x86" : "x64") + ", " + std::to_string(svcSize) + " bytes)");
 
-        // Preserve any existing winpeshl.ini (e.g. Xemom1 PECMD / WinXShell / Explorer) as winpeshl.orig.ini
+        if (!preservedCmdLine.empty()) {
+            std::wstring cmdFile = JoinPathW(targetRoot, L"Windows\\System32\\winpe_orig_cmdline.txt");
+            std::string line = preservedCmdLine + "\r\n";
+            WriteBytesToFileW(cmdFile, (const uint8_t*)line.data(), line.size());
+        }
+
+        // Preserve any existing winpeshl.ini (HBCD PECMD, Strelec PECMD/MInst, Xemom1 WinXShell, etc.)
         std::wstring shlIni = JoinPathW(targetRoot, L"Windows\\System32\\winpeshl.ini");
         std::wstring origIni = JoinPathW(targetRoot, L"Windows\\System32\\winpeshl.orig.ini");
         if (FileExistsW(shlIni) && !FileExistsW(origIni)) {
@@ -420,15 +704,14 @@ PatchResult ExecuteInstallAndPatch(
         }
     }
 
-    // Step 4: Optional Slimmer (remove servicing, empty .regtrans-ms logs, extra boot locales)
+    // Step 4: Optional Slimmer
     if (opts.slimUnusedBloat) {
-        prog(76, "Slimming non-essential servicing/locale bloat...");
+        prog(76, "Slimming non-essential servicing/log bloat...");
         std::wstring servDir = JoinPathW(targetRoot, L"Windows\\servicing");
         if (DirExistsW(servDir)) {
             DeleteTreeW(servDir);
             log("[OK] Stripped Windows\\servicing (~10+ MB)");
         }
-        // Remove empty 512KB *.regtrans-ms transaction logs
         std::wstring cfgDir = JoinPathW(targetRoot, L"Windows\\System32\\config");
         WIN32_FIND_DATAW fd;
         HANDLE hFind = FindFirstFileW((cfgDir + L"\\*.regtrans-ms").c_str(), &fd);
@@ -447,23 +730,33 @@ PatchResult ExecuteInstallAndPatch(
     // Step 5: Configure Flat-Boot UEFI + BIOS BCD
     if (opts.configureFlatBcd) {
         prog(84, "Configuring Flat-Boot UEFI/BIOS bootloader (BCD)...");
-        std::wstring esp = opts.targetMode == InstallTargetMode::CreateBootVhd
+        std::wstring esp = (opts.targetMode == InstallTargetMode::CreateBootVhd && prof.supportsUefi)
             ? L"W:"
             : (opts.espDrive.empty() ? targetRoot.substr(0, 2) : Utf8ToWide(opts.espDrive).substr(0, 2));
         std::wstring winDir = JoinPathW(targetRoot, L"Windows");
         wchar_t bcdCmd[1024];
+
+        const wchar_t* fwFlag = prof.supportsUefi ? L"ALL" : L"BIOS";
         _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-            L"bcdboot.exe \"%s\" /s %s /f ALL", winDir.c_str(), esp.c_str());
+            L"bcdboot.exe \"%s\" /s %s /f %s", winDir.c_str(), esp.c_str(), fwFlag);
         DWORD rc = RunCmdCapture(bcdCmd, onLog);
-        if (rc != 0) {
+        if (rc != 0 && prof.supportsUefi) {
             log("[WARN] bcdboot /f ALL returned " + std::to_string(rc) + "; retrying /f UEFI...");
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdboot.exe \"%s\" /s %s /f UEFI", winDir.c_str(), esp.c_str());
             rc = RunCmdCapture(bcdCmd, onLog);
         }
-        // Explicitly set winpe yes (MiniNT Atomic Commit) or winpe no (Native Kernel R/W)
-        std::wstring bcdStore = esp + L"\\EFI\\Microsoft\\Boot\\BCD";
+        if (rc != 0) {
+            log("[WARN] Retrying bcdboot without /f flag (Win7 bcdboot compatibility)...");
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdboot.exe \"%s\" /s %s", winDir.c_str(), esp.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+        }
+
+        std::wstring descW = Utf8ToWide((prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)");
         const wchar_t* winpeVal = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit) ? L"yes" : L"no";
+
+        std::wstring bcdStore = esp + L"\\EFI\\Microsoft\\Boot\\BCD";
         if (FileExistsW(bcdStore)) {
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdedit.exe /store \"%s\" /set {default} winpe %s", bcdStore.c_str(), winpeVal);
@@ -472,7 +765,7 @@ PatchResult ExecuteInstallAndPatch(
                 L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", bcdStore.c_str());
             RunCmdCapture(bcdCmd, onLog);
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} description \"WinPE 11 Persistent Disk\"", bcdStore.c_str());
+                L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", bcdStore.c_str(), descW.c_str());
             RunCmdCapture(bcdCmd, onLog);
             log("[OK] Configured Flat-Boot UEFI BCD (winpe=" + WideToUtf8(winpeVal) + ", detecthal=yes)");
         }
@@ -483,6 +776,9 @@ PatchResult ExecuteInstallAndPatch(
             RunCmdCapture(bcdCmd, onLog);
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", biosBcd.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", biosBcd.c_str(), descW.c_str());
             RunCmdCapture(bcdCmd, onLog);
             log("[OK] Configured Flat-Boot BIOS BCD");
         }
@@ -497,7 +793,6 @@ PatchResult ExecuteInstallAndPatch(
         if (it.passed) passed++;
     }
 
-    // Detach VHD cleanly if we created one
     if (opts.targetMode == InstallTargetMode::CreateBootVhd) {
         wchar_t tmpScript[MAX_PATH];
         GetTempPathW(MAX_PATH, tmpScript);
@@ -511,8 +806,8 @@ PatchResult ExecuteInstallAndPatch(
     }
 
     res.success = true;
-    res.summary = "Installed & patched WinPE 11 to disk (" + std::to_string(passed) + "/" +
-                  std::to_string(res.audit.size()) + " audit checks passed).";
+    res.summary = "Installed & patched " + prof.osLabel + " (" + prof.distroLabel + ") to disk (" +
+                  std::to_string(passed) + "/" + std::to_string(res.audit.size()) + " audit checks passed).";
     prog(100, "Complete!");
     log("=== " + res.summary + " ===");
     return res;

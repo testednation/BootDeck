@@ -120,15 +120,38 @@ static void InitEnvironment() {
     }
 }
 
-static void EnsureXDriveMapping() {
-    if (_wcsicmp(g_sysDrive, L"X:") == 0) return;
-    DWORD attr = GetFileAttributesW(L"X:\\Windows");
-    if (attr != INVALID_FILE_ATTRIBUTES) return;
-
+static void EnsureExternalDriveMappings() {
     wchar_t target[16];
     _snwprintf_s(target, _countof(target), _TRUNCATE, L"%s\\", g_sysDrive);
-    if (DefineDosDeviceW(0, L"X:", target)) {
-        LogLine(L"Mapped X:\\ -> %s transparently for legacy WinPE apps.", target);
+
+    // 1. Dynamic X:\ compatibility when booted on C:\ (never shadows native X:\ flat-boot volume)
+    if (_wcsicmp(g_sysDrive, L"X:") != 0) {
+        if (GetFileAttributesW(L"X:\\Windows") == INVALID_FILE_ATTRIBUTES) {
+            if (DefineDosDeviceW(0, L"X:", target)) {
+                LogLine(L"Mapped X:\\ -> %s transparently for legacy WinPE apps.", target);
+            }
+        }
+    }
+
+    // 2. Dynamic Y:\ compatibility for HBCD_PE, Sergei Strelec, Win10XPE/Win11XPE, PhoenixPE, Gandalf, MediCat
+    if (_wcsicmp(g_sysDrive, L"Y:") != 0 && GetDriveTypeW(L"Y:\\") == DRIVE_NO_ROOT_DIR) {
+        const wchar_t* markers[] = {
+            L"HBCD_PE.ini", L"CdUsb.y", L"SSTR\\MInst", L"Programs", L"PEPrograms", L"MInst", L"HBCD"
+        };
+        bool hasCompanion = false;
+        for (const wchar_t* m : markers) {
+            wchar_t p[MAX_PATH];
+            _snwprintf_s(p, _countof(p), _TRUNCATE, L"%s\\%s", g_sysDrive, m);
+            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) {
+                hasCompanion = true;
+                break;
+            }
+        }
+        if (hasCompanion) {
+            if (DefineDosDeviceW(0, L"Y:", target)) {
+                LogLine(L"Mapped Y:\\ -> %s transparently for HBCD/Strelec/XPE tools.", target);
+            }
+        }
     }
 }
 
@@ -160,6 +183,11 @@ static bool SaveAndCommitHive(HKEY hRoot, const wchar_t* subKey, const wchar_t* 
 
     LONG rc = RegSaveKeyExW(hKey, tmpPath, NULL, REG_LATEST_FORMAT);
     if (rc != ERROR_SUCCESS) {
+        DeleteFileW(tmpPath);
+        rc = RegSaveKeyExW(hKey, tmpPath, NULL, 1 /*REG_STANDARD_FORMAT for Win7 fallback*/);
+    }
+    if (rc != ERROR_SUCCESS) {
+        DeleteFileW(tmpPath);
         rc = RegSaveKeyW(hKey, tmpPath, NULL);
     }
     if (opened) RegCloseKey(hKey);
@@ -314,11 +342,41 @@ static bool CommitAllChanges(const wchar_t* reason) {
 }
 
 static void LaunchOriginalShell() {
+    bool launchedAny = false;
+
+    // 1. Check preserved original SYSTEM\Setup\CmdLine (used by Win7PE SE, Win8PE SE, older HBCD, Gandalf)
+    wchar_t origCmdFile[MAX_PATH];
+    _snwprintf_s(origCmdFile, _countof(origCmdFile), _TRUNCATE, L"%s\\System32\\winpe_orig_cmdline.txt", g_winDir);
+    if (GetFileAttributesW(origCmdFile) != INVALID_FILE_ATTRIBUTES) {
+        HANDLE hf = CreateFileW(origCmdFile, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hf != INVALID_HANDLE_VALUE) {
+            char buf[1024] = {};
+            DWORD rd = 0;
+            if (ReadFile(hf, buf, sizeof(buf) - 1, &rd, NULL) && rd > 0) {
+                buf[rd] = '\0';
+                while (rd > 0 && (buf[rd - 1] == '\r' || buf[rd - 1] == '\n' || buf[rd - 1] == ' ')) buf[--rd] = '\0';
+                if (rd > 0) {
+                    wchar_t wcmd[1024] = {}, exp[1024] = {};
+                    MultiByteToWideChar(CP_UTF8, 0, buf, -1, wcmd, _countof(wcmd));
+                    ExpandEnvironmentStringsW(wcmd, exp, _countof(exp));
+                    STARTUPINFOW si = { sizeof(si) };
+                    PROCESS_INFORMATION pi = {};
+                    if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                        LogLine(L"Launched preserved SYSTEM\\Setup\\CmdLine: %s", exp);
+                        launchedAny = true;
+                    }
+                }
+            }
+            CloseHandle(hf);
+        }
+    }
+
+    // 2. Check preserved winpeshl.orig.ini (used by HBCD_PE, Sergei Strelec, Xemom1, Win10XPE/PhoenixPE, ADK)
     wchar_t origIni[MAX_PATH];
     _snwprintf_s(origIni, _countof(origIni), _TRUNCATE, L"%s\\System32\\winpeshl.orig.ini", g_winDir);
-
-    bool launchedAny = false;
-    if (GetFileAttributesW(origIni) != INVALID_FILE_ATTRIBUTES) {
+    if (!launchedAny && GetFileAttributesW(origIni) != INVALID_FILE_ATTRIBUTES) {
         // Parse [LaunchApp] AppPath=... and [LaunchApps] lines
         wchar_t appPath[MAX_PATH] = {};
         if (GetPrivateProfileStringW(L"LaunchApp", L"AppPath", L"", appPath, _countof(appPath), origIni) > 0) {
@@ -344,7 +402,6 @@ static void LaunchOriginalShell() {
                 if (comma != std::wstring::npos) {
                     std::wstring exe = line.substr(0, comma);
                     std::wstring args = line.substr(comma + 1);
-                    // Replace commas in args with spaces
                     for (wchar_t& ch : args) if (ch == L',') ch = L' ';
                     cmd = L"\"" + exe + L"\" " + args;
                 } else {
@@ -438,7 +495,7 @@ static LRESULT CALLBACK HiddenWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 case ID_TRAY_STATUS: {
                     wchar_t info[512];
                     _snwprintf_s(info, _countof(info), _TRUNCATE,
-                        L"WinPE 11 Persistent Disk Service\n\n"
+                        L"WinPE 7-11 Persistent Disk Service\n\n"
                         L"Mode: %s\n"
                         L"System Drive: %s\n"
                         L"Commits Performed: %lu\n"
@@ -517,7 +574,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     LogLine(L"WinPEPersistSvc started. Mode=%s SystemDrive=%s",
             g_isMiniNT ? L"MiniNT-AtomicCommit" : L"NativeKernel-RW", g_sysDrive);
 
-    EnsureXDriveMapping();
+    EnsureExternalDriveMappings();
     if (!noShell) {
         LaunchOriginalShell();
     }
@@ -539,8 +596,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = LoadIconW(NULL, IDI_SHIELD);
     wcscpy_s(g_nid.szTip, g_isMiniNT
-        ? L"WinPE 11 Persistent Disk (Atomic Hive Sync Active)"
-        : L"WinPE 11 Persistent Disk (Native Kernel R/W Active)");
+        ? L"WinPE 7-11 Persistent Disk (Atomic Hive Sync Active)"
+        : L"WinPE 7-11 Persistent Disk (Native Kernel R/W Active)");
     g_trayAdded = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);
 
     SetTimer(hwnd, kTimerId, kAutoSaveIntervalMs, NULL);

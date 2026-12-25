@@ -40,7 +40,7 @@ enum {
     IDC_CHK_BCD,
     IDC_CHK_XMAP,
     IDC_CHK_NOPAGEFILE,
-    IDC_CHK_SLIM,
+    IDC_CHK_COMPANIONS,
     IDC_CHK_COMPACT,
 
     IDC_BTN_RUN = 301,
@@ -66,6 +66,7 @@ struct AppState {
     HBRUSH hCardBrush = NULL;
     bool busy = false;
     winpe::WimInfo loadedWim;
+    winpe::DetectedWinPeProfile loadedProfile;
 };
 
 static AppState g_app;
@@ -154,7 +155,6 @@ static void PopulateDrives(HWND hwnd) {
 }
 
 static std::string ExtractCleanTargetPath(const std::string& raw) {
-    // Strip display annotation like "E:\  [WinPE11Disk | NTFS | ...]"
     size_t sp = raw.find("  [");
     if (sp != std::string::npos) return raw.substr(0, sp);
     return raw;
@@ -177,14 +177,14 @@ static winpe::PatchOptions ReadOptionsFromUi(HWND hwnd) {
     o.vhdSizeMb = atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_VHDSZ).c_str());
     if (o.vhdSizeMb < 1024) o.vhdSizeMb = 2048;
 
-    o.disableFbwf        = IsChecked(hwnd, IDC_CHK_FBWF);
-    o.installPersistSvc  = IsChecked(hwnd, IDC_CHK_PERSISTSVC);
-    o.enforceBootStorage = IsChecked(hwnd, IDC_CHK_STORAGE);
-    o.configureFlatBcd   = IsChecked(hwnd, IDC_CHK_BCD);
-    o.mapXDriveCompat    = IsChecked(hwnd, IDC_CHK_XMAP);
-    o.disablePagefile    = IsChecked(hwnd, IDC_CHK_NOPAGEFILE);
-    o.slimUnusedBloat    = IsChecked(hwnd, IDC_CHK_SLIM);
-    o.enableCompactOs    = IsChecked(hwnd, IDC_CHK_COMPACT);
+    o.disableFbwf          = IsChecked(hwnd, IDC_CHK_FBWF);
+    o.installPersistSvc    = IsChecked(hwnd, IDC_CHK_PERSISTSVC);
+    o.enforceBootStorage   = IsChecked(hwnd, IDC_CHK_STORAGE);
+    o.configureFlatBcd     = IsChecked(hwnd, IDC_CHK_BCD);
+    o.mapXDriveCompat      = IsChecked(hwnd, IDC_CHK_XMAP);
+    o.disablePagefile      = IsChecked(hwnd, IDC_CHK_NOPAGEFILE);
+    o.copyCompanionFolders = IsChecked(hwnd, IDC_CHK_COMPANIONS);
+    o.enableCompactOs      = IsChecked(hwnd, IDC_CHK_COMPACT);
     return o;
 }
 
@@ -223,19 +223,27 @@ static void SetControlsEnabled(HWND hwnd, bool en) {
 
 static void DoAnalyzeSource(HWND hwnd) {
     std::string src = GetCtrlTextUtf8(hwnd, IDC_EDIT_SRC);
+    int idx = atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_INDEX).c_str());
+    if (idx < 1) idx = 1;
     if (src.empty()) {
-        SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr)));
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Showing WinPE 11 (255.2 MB) size architecture breakdown.");
+        SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
+        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Showing WinPE 7-11 & Xemom1 (255.2 MB) universal compatibility overview.");
         return;
     }
     g_app.loadedWim = winpe::ParseWimFile(src.c_str());
+    g_app.loadedProfile = winpe::InspectWinPeTargetOrSource(src, idx);
     if (!g_app.loadedWim.valid) {
         SetLogTextW(hwnd, Utf8ToW("Note: " + g_app.loadedWim.error + "\r\n\r\n" +
-                                  winpe::BuildSmallSizeExplanation(nullptr)));
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Select a .wim/.esd file directly (extract sources\\boot.wim from ISO if needed).");
+                                  winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
+        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Select a .wim/.esd file (e.g. HBCD_PE\\sources\\boot.wim or SSTR\\strelec10x64Eng.wim).");
     } else {
-        SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(&g_app.loadedWim)));
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"WIM/ESD metadata analyzed successfully.");
+        SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(&g_app.loadedWim, &g_app.loadedProfile)));
+        std::string status = "Detected: " + g_app.loadedProfile.osLabel + " [" + g_app.loadedProfile.archLabel +
+                             "]  |  " + g_app.loadedProfile.distroLabel;
+        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, Utf8ToW(status).c_str());
+        if (!g_app.loadedProfile.supportsCompactOs) {
+            SendDlgItemMessageW(hwnd, IDC_CHK_COMPACT, BM_SETCHECK, BST_UNCHECKED, 0);
+        }
     }
 }
 
@@ -244,7 +252,7 @@ static void DoBrowseSource(HWND hwnd) {
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"Windows Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Windows PE Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -327,18 +335,18 @@ static void CreateUiControls(HWND hwnd, HINSTANCE hInst) {
     };
 
     // Group 1: Source & Target (y = 76 .. 228)
-    mk(L"BUTTON", L"1. Source WinPE 11 Image && Target Disk", BS_GROUPBOX, 0, 16, 76, 912, 152, 0, g_app.hFontBold);
+    mk(L"BUTTON", L"1. Source WinPE 7-11 Image (HBCD / Strelec / Xemom1 / ADK) && Target Disk", BS_GROUPBOX, 0, 16, 76, 912, 152, 0, g_app.hFontBold);
 
     mk(L"STATIC", L"Source WIM/ESD:", 0, 0, 32, 104, 120, 22, 0);
     mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 154, 100, 540, 26, IDC_EDIT_SRC);
     mk(L"BUTTON", L"Browse...", WS_TABSTOP, 0, 704, 100, 96, 26, IDC_BTN_BROWSE_SRC);
-    mk(L"BUTTON", L"Analyze Size", WS_TABSTOP, 0, 808, 100, 106, 26, IDC_BTN_ANALYZE);
+    mk(L"BUTTON", L"Analyze WIM", WS_TABSTOP, 0, 808, 100, 106, 26, IDC_BTN_ANALYZE);
 
     mk(L"STATIC", L"Install Mode:", 0, 0, 32, 140, 120, 22, 0);
     HWND hMode = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 154, 136, 290, 160, IDC_COMBO_MODE);
     SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Apply WIM to NTFS Partition (Flat Boot)");
     SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Patch Existing WinPE Partition In-Place");
-    SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Create Bootable GPT VHDX Virtual Disk");
+    SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Create Bootable VHDX Virtual Disk");
     SendMessageW(hMode, CB_SETCURSEL, 0, 0);
 
     mk(L"STATIC", L"WIM Index:", 0, 0, 464, 140, 78, 22, 0);
@@ -356,7 +364,7 @@ static void CreateUiControls(HWND hwnd, HINSTANCE hInst) {
     mk(L"BUTTON", L"Refresh", WS_TABSTOP, 0, 808, 174, 106, 26, IDC_BTN_REFRESH_DRV);
 
     // Group 2: Persistence Patches (y = 238 .. 384)
-    mk(L"BUTTON", L"2. Permanent Disk && Registry Persistence Patches", BS_GROUPBOX, 0, 16, 238, 912, 144, 0, g_app.hFontBold);
+    mk(L"BUTTON", L"2. Permanent Disk && Registry Persistence Patches (WinPE 7-11)", BS_GROUPBOX, 0, 16, 238, 912, 144, 0, g_app.hFontBold);
 
     auto chk = [&](const wchar_t* label, int x, int y, int w, int id, bool checked) {
         HWND h = mk(L"BUTTON", label, BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, w, 24, id);
@@ -364,24 +372,24 @@ static void CreateUiControls(HWND hwnd, HINSTANCE hInst) {
     };
 
     chk(L"Disable FBWF Write Filter (direct permanent NTFS disk writes)",      32, 266, 430, IDC_CHK_FBWF,       true);
-    chk(L"Install WinPEPersistSvc.exe (commit SOFTWARE/SYSTEM/HKCU)",         474, 266, 444, IDC_CHK_PERSISTSVC, true);
-    chk(L"Guarantee Boot Storage Drivers (AHCI/NVMe/Disk/NTFS Start=0)",       32, 294, 430, IDC_CHK_STORAGE,    true);
+    chk(L"Install WinPEPersistSvc x64/x86 (SOFTWARE/SYSTEM/HKCU)",            474, 266, 444, IDC_CHK_PERSISTSVC, true);
+    chk(L"Guarantee Win7-11 Storage Drivers (msahci/storahci/NVMe)",           32, 294, 430, IDC_CHK_STORAGE,    true);
     chk(L"Configure Flat-Boot UEFI + BIOS BCD (remove RAMDisk)",              474, 294, 444, IDC_CHK_BCD,        true);
-    chk(L"Runtime X:\\ Compatibility Mapping (when booted on C:\\)",           32, 322, 430, IDC_CHK_XMAP,       true);
+    chk(L"Runtime X:\\ && Y:\\ Drive Mapping (HBCD / Strelec / XPE tools)",    32, 322, 430, IDC_CHK_XMAP,       true);
     chk(L"Disable pagefile.sys creation (saves ~183 MB on small disks)",      474, 322, 444, IDC_CHK_NOPAGEFILE, true);
-    chk(L"Strip Windows\\servicing && empty .regtrans-ms logs (slim)",         32, 350, 430, IDC_CHK_SLIM,       false);
-    chk(L"Apply NTFS CompactOS LZX compression (/Compact)",                   474, 350, 444, IDC_CHK_COMPACT,    false);
+    chk(L"Copy ISO Companion Folders (HBCD_PE.ini, Programs, MInst)",          32, 350, 430, IDC_CHK_COMPANIONS, true);
+    chk(L"NTFS CompactOS LZX (/Compact, auto-disabled on Win7/8/8.1)",        474, 350, 444, IDC_CHK_COMPACT,    false);
 
     // Action Bar (y = 394 .. 436)
     mk(L"BUTTON", L"Install && Patch to Disk", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 16, 394, 210, 34, IDC_BTN_RUN, g_app.hFontBold);
     mk(L"BUTTON", L"Audit Target", WS_TABSTOP, 0, 236, 394, 126, 34, IDC_BTN_AUDIT);
-    mk(L"BUTTON", L"Why WinPE 11 is 255 MB?", WS_TABSTOP, 0, 372, 394, 186, 34, IDC_BTN_WHY255);
+    mk(L"BUTTON", L"WinPE 7-11 && 255 MB Info", WS_TABSTOP, 0, 372, 394, 190, 34, IDC_BTN_WHY255);
 
     HWND hProg = CreateWindowExW(0, PROGRESS_CLASSW, NULL, WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-                                 572, 400, 356, 22, hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, hInst, NULL);
+                                 574, 400, 354, 22, hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, hInst, NULL);
     SendMessageW(hProg, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
-    mk(L"STATIC", L"Ready. Select a WinPE 11 boot.wim / winpe.wim and target disk, or click 'Why WinPE 11 is 255 MB?'.",
+    mk(L"STATIC", L"Ready. Supports WinPE 7 / 8 / 8.1 / 10 / 11 (x64 && x86): HBCD_PE, Sergei Strelec, Xemom1, Win10XPE && ADK.",
        0, 0, 16, 436, 912, 20, IDC_STATUS_LABEL);
 
     // Console / Analyzer Output (y = 460 .. 648)
@@ -390,7 +398,7 @@ static void CreateUiControls(HWND hwnd, HINSTANCE hInst) {
        WS_EX_CLIENTEDGE, 16, 460, 912, 188, IDC_LOG_EDIT, g_app.hFontMono);
 
     PopulateDrives(hwnd);
-    SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr)));
+    SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
 }
 
 static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -405,7 +413,6 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
 
-            // Light slate background
             FillRect(hdc, &rc, g_app.hBgBrush);
 
             // Top header banner (64px)
@@ -427,7 +434,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             SetTextColor(hdc, RGB(176, 198, 228));
             SelectObject(hdc, g_app.hFontSub);
-            const wchar_t* sub = L"Flat-Boot Disk/VHDX Installer  |  Permanent File & Registry Persistence  |  WIM Size Analyzer";
+            const wchar_t* sub = L"WinPE 7 / 8 / 8.1 / 10 / 11 (x64 & x86)  |  HBCD_PE, Sergei Strelec, Xemom1, Win10XPE & ADK  |  Permanent Disk";
             TextOutW(hdc, 20, 38, sub, (int)wcslen(sub));
 
             // Right version pill
@@ -472,8 +479,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDC_BTN_AUDIT:       DoAuditTarget(hwnd); break;
                 case IDC_BTN_WHY255:
                     SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(
-                        g_app.loadedWim.valid ? &g_app.loadedWim : nullptr)));
-                    SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Displayed WinPE 11 (255.2 MB) size architecture breakdown.");
+                        g_app.loadedWim.valid ? &g_app.loadedWim : nullptr,
+                        g_app.loadedWim.valid ? &g_app.loadedProfile : nullptr)));
+                    SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Displayed WinPE 7-11 compatibility & 255.2 MB size architecture breakdown.");
                     break;
                 case IDC_BTN_RUN: {
                     if (g_app.busy) break;
@@ -483,12 +491,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         break;
                     }
                     if (opts.targetMode != winpe::InstallTargetMode::PatchExistingDir && opts.sourcePath.empty()) {
-                        MessageBoxW(hwnd, L"Please select a source WinPE 11 .wim/.esd file.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
+                        MessageBoxW(hwnd, L"Please select a source WinPE 7-11 .wim/.esd file.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
                         break;
                     }
                     g_app.busy = true;
                     SetControlsEnabled(hwnd, false);
-                    SetLogTextW(hwnd, L"Starting WinPE 11 Disk Patcher...\r\n");
+                    SetLogTextW(hwnd, L"Starting WinPE 7-11 Disk Patcher...\r\n");
                     SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, 0, 0);
 
                     WorkerParam* param = new WorkerParam{ hwnd, opts };
@@ -577,22 +585,52 @@ static bool CaptureWindowToPng(HWND hwnd, const wchar_t* outPng) {
 }
 
 static int RunSelfTest() {
-    printf("WinPE11DiskPatcher v%s self-test\n", WPP_VERSION_STR);
-    // 1. Verify embedded WinPEPersistSvc.exe PE header
+    printf("WinPE11DiskPatcher v%s self-test (WinPE 7-11 + Distro Profiles)\n", WPP_VERSION_STR);
+    // 1. Verify BOTH x64 and x86 embedded WinPEPersistSvc.exe PE headers
     if (kEmbeddedPersistSvcSize < 1024 ||
         kEmbeddedPersistSvcData[0] != 'M' || kEmbeddedPersistSvcData[1] != 'Z') {
-        printf("[FAIL] Embedded WinPEPersistSvc.exe invalid MZ header\n");
+        printf("[FAIL] Embedded WinPEPersistSvc-x64.exe invalid MZ header\n");
         return 1;
     }
-    printf("[PASS] Embedded WinPEPersistSvc.exe MZ/PE payload (%zu bytes)\n", kEmbeddedPersistSvcSize);
+    if (kEmbeddedPersistSvc32Size < 1024 ||
+        kEmbeddedPersistSvc32Data[0] != 'M' || kEmbeddedPersistSvc32Data[1] != 'Z') {
+        printf("[FAIL] Embedded WinPEPersistSvc-x86.exe invalid MZ header\n");
+        return 1;
+    }
+    printf("[PASS] Embedded WinPEPersistSvc payloads: x64=%zu B, x86=%zu B\n",
+           kEmbeddedPersistSvcSize, kEmbeddedPersistSvc32Size);
 
-    // 2. Verify size breakdown explanation generator
-    std::string why = winpe::BuildSmallSizeExplanation(nullptr);
-    if (why.find("255.2 MB") == std::string::npos || why.find("WinSxS") == std::string::npos) {
+    // 2. Verify WinPE 7 / 8 / 8.1 / 10 / 11 classification
+    if (winpe::ClassifyWinPeGeneration(6, 1, 7601) != winpe::WinPeGeneration::Win7_PE3 ||
+        winpe::ClassifyWinPeGeneration(6, 2, 9200) != winpe::WinPeGeneration::Win8_PE4 ||
+        winpe::ClassifyWinPeGeneration(6, 3, 9600) != winpe::WinPeGeneration::Win81_PE5 ||
+        winpe::ClassifyWinPeGeneration(10, 0, 19041) != winpe::WinPeGeneration::Win10_PE10 ||
+        winpe::ClassifyWinPeGeneration(10, 0, 22000) != winpe::WinPeGeneration::Win11_PE11) {
+        printf("[FAIL] WinPE 7-11 generation classification mismatch\n");
+        return 1;
+    }
+    printf("[PASS] WinPE 7 / 8 / 8.1 / 10 / 11 generation classifier verified\n");
+
+    // 3. Verify custom WinPE distro detectors (HBCD, Strelec, Xemom1, Win10XPE, Gandalf, MediCat, Win7PE SE)
+    if (winpe::DetectDistroFromStrings("HBCD_PE_x64 boot.wim", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::HirensBootCdPe ||
+        winpe::DetectDistroFromStrings("SSTR\\strelec10x64Eng.wim", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::SergeiStrelec ||
+        winpe::DetectDistroFromStrings("11WPEx64 Xemom1", winpe::WinPeGeneration::Win11_PE11) != winpe::WinPeDistro::Xemom1WinPE11 ||
+        winpe::DetectDistroFromStrings("Win10XPE_x64", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::WinXpePhoenix ||
+        winpe::DetectDistroFromStrings("Gandalf's Win10PE", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::GandalfWinPe ||
+        winpe::DetectDistroFromStrings("MediCat WinPE", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::MediCatBobOmb ||
+        winpe::DetectDistroFromStrings("Win7PE_SE_x86", winpe::WinPeGeneration::Win7_PE3) != winpe::WinPeDistro::Win78PeSe) {
+        printf("[FAIL] Custom WinPE distro detector mismatch\n");
+        return 1;
+    }
+    printf("[PASS] Distro detectors verified (HBCD_PE, Strelec, Xemom1, XPE, Gandalf, MediCat, Win7PE SE)\n");
+
+    // 4. Verify size breakdown explanation generator
+    std::string why = winpe::BuildSmallSizeExplanation(nullptr, nullptr);
+    if (why.find("255.2 MB") == std::string::npos || why.find("HBCD_PE") == std::string::npos) {
         printf("[FAIL] Size breakdown explanation missing key markers\n");
         return 1;
     }
-    printf("[PASS] Size breakdown analyzer ready (%zu chars)\n", why.size());
+    printf("[PASS] Size & compatibility analyzer ready (%zu chars)\n", why.size());
     printf("ALL SELF-TESTS PASSED.\n");
     return 0;
 }
@@ -618,8 +656,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         } else if (_wcsicmp(argv[i], L"--inspect") == 0 && i + 1 < argc) {
             AttachConsole(ATTACH_PARENT_PROCESS);
             freopen("CONOUT$", "w", stdout);
-            auto info = winpe::ParseWimFile(WToUtf8(argv[++i]).c_str());
-            printf("%s\n", winpe::BuildSmallSizeExplanation(info.valid ? &info : nullptr).c_str());
+            std::string p = WToUtf8(argv[++i]);
+            auto info = winpe::ParseWimFile(p.c_str());
+            auto prof = winpe::InspectWinPeTargetOrSource(p, 1);
+            printf("%s\n", winpe::BuildSmallSizeExplanation(info.valid ? &info : nullptr, &prof).c_str());
             if (argv) LocalFree(argv);
             return info.valid ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--patch") == 0 && i + 1 < argc) {
@@ -680,9 +720,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     UpdateWindow(hwnd);
 
     if (!shotPath.empty()) {
-        // Pre-populate realistic demo paths for clean hero screenshot
-        SetDlgItemTextW(hwnd, IDC_EDIT_SRC, L"D:\\WinPE11_Xemom1\\sources\\boot.wim");
-        SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, L"E:\\  [WinPE11Disk | NTFS | 28.4 GB free / 32.0 GB]");
+        SetDlgItemTextW(hwnd, IDC_EDIT_SRC, L"D:\\HBCD_PE_x64\\sources\\boot.wim");
+        SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, L"E:\\  [WinPEDisk | NTFS | 28.4 GB free / 32.0 GB]");
+        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL,
+            L"Detected: Windows 10/11 PE [x64 (amd64)]  |  Hiren's BootCD PE (HBCD_PE) + Companion Programs");
         UpdateWindow(hwnd);
         Sleep(150);
         bool ok = CaptureWindowToPng(hwnd, shotPath.c_str());

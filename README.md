@@ -1,100 +1,85 @@
-# WinPE 11 Disk Patcher & Persistent Installer
+# WinPE Disk Patcher & Persistent Installer (WinPE 7–11)
 
-A zero-dependency C/C++17 native Win32 GUI installer, offline hive/BCD patcher, WIM size analyzer, and Linux companion CLI that converts any **WinPE 11** image (such as **WinPE 11 by Xemom1 — 255.2 MB**, Microsoft ADK Windows 11 `winpe.wim`, Hiren's BootCD PE, Sergei Strelec, or PhoenixPE) into a **flat-boot, disk-installed Windows 11 OS with 100% permanent file and registry persistence across reboots**.
+A zero-dependency C/C++17 native Win32 GUI installer, offline hive/BCD patcher, WIM analyzer, and Linux companion CLI that converts **any Windows PE 7, 8, 8.1, 10, or 11 (x64 & x86)** image — including **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **WinPE 11 by Xemom1 (`255.2 MB`)**, **Win10XPE / Win11XPE / PhoenixPE**, **Gandalf's PE**, **MediCat / Bob.Omb**, **Win7PE SE / Win8PE SE**, and **Microsoft ADK WinPE 3.x–11** — into a **flat-boot, disk-installed OS with 100% permanent file and registry persistence across reboots**.
 
-![WinPE 11 Disk Patcher Native Win32 GUI](screenshots/gui_native.png)
+![WinPE Disk Patcher Native Win32 GUI](screenshots/gui_native.png)
 
 ---
 
-## 1. How WinPE 11 (Xemom1 — 255.2 MB) Is Made So Small
+## 1. Universal WinPE 7–11 & Custom Distro Compatibility Matrix
 
-Full Windows 11 `install.wim` expands to **20+ GB** on disk (~5.2 GB compressed). By profiling a stock Microsoft Windows 11 ADK `winpe.wim` (14,603 files, **940.5 MiB** unique unpacked / **277.7 MiB** LZX-compressed) alongside Xemom1's **255.2 MB** x64 build, the size reduction comes from four concrete layers:
+| WinPE Generation / Distro | Arch | Boot / Storage Handling | Shell & Companion Tool Persistence |
+|---|---|---|---|
+| **Windows 7 PE (WinPE 3.0 / 3.1)** (`Build 7600–7601`) | x64 & **x86** | Forces `msahci`, `iaStor`, `iaStorV`, `nvstor`, `amdide`, `viaide`, `intelide`, `pciide`, `atapi`, `ataport`, `disk`, `partmgr`, `volmgr` to `Start=0`. Auto-disables CompactOS (`/Compact`). Uses MBR/BIOS for Win7 x86, UEFI+BIOS for Win7 x64. | Auto-injects arch-matched **x86** or **x64** `WinPEPersistSvc.exe` (targets Windows 7 SP1+ API, `0x0601`). Preserves custom `SYSTEM\Setup\CmdLine` (e.g. `PEShell.exe` in Win7PE SE) into `winpe_orig_cmdline.txt`. |
+| **Windows 8 / 8.1 PE (WinPE 4.0 / 5.x)** (`Build 9200 / 9600`) | x64 & **x86** | Forces `storahci`, `stornvme`, `UASPStor`, `msahci`, `disk`, `partmgr`, `volmgr` `Start=0`; auto-disables CompactOS. | Preserves `winpeshl.ini` & custom `CmdLine`, injects arch-matched `WinPEPersistSvc.exe`. |
+| **Windows 10 / 11 PE (ADK / Xemom1)** (`Build 10240–26100+`) | x64 & **x86** | Forces `storahci`, `stornvme`, `vmbus`, `storvsc`, `viostor`, `vioscsi`, `disk`, `partmgr`, `volmgr` `Start=0`; supports optional NTFS CompactOS (`/Compact`). | Disables FBWF (`Start=4`), commits `SOFTWARE`, `DEFAULT`, `SYSTEM`, and `Users\Default\NTUSER.DAT` across cold reboots. |
+| **Hiren's BootCD PE (`HBCD_PE`)** | x64 | Auto-detects `HBCD_PE.ini` & `Programs\`. Copies companion files/folders from ISO/USB root to the installed disk. | Preserves `winpeshl.ini` (`PECMD.exe MAIN pecmd.ini`) -> `winpeshl.orig.ini` and dynamically maps **`Y:\` → `%SystemDrive%\`** at boot so all HBCD desktop/Start Menu tools work standalone without USB/ISO! |
+| **Sergei Strelec (`SSTR`)** | x64 & **x86** | Auto-detects `SSTR\strelec*.wim` (WinPE 8/10/11) and copies `SSTR\MInst\` to the target disk. | Chains `PECMD` / `MInst` via `winpeshl.orig.ini` and maps **`Y:\`** dynamically. |
+| **Win10XPE / Win11XPE / PhoenixPE / Gandalf / MediCat** | x64 & **x86** | Auto-detects `CdUsb.y`, `Programs\`, `PEPrograms\`, `Apps\`, `Tools\`, `PortableApps\`, `WinXShell.exe`, `PECMD.exe`. | Copies external companion folders, chains `winpeshl.orig.ini` / `winpe_orig_cmdline.txt`, and maps **`X:\`** & **`Y:\`** dynamically. |
+
+---
+
+## 2. How WinPE 11 (Xemom1 — 255.2 MB) Is Made So Small
+
+Full Windows 11 `install.wim` expands to **20+ GB** on disk (~5.2 GB compressed). Profiling stock Microsoft Windows 11 ADK `winpe.wim` (14,603 files, **940.5 MiB** unique unpacked / **277.7 MiB** LZX-compressed) alongside Xemom1's **255.2 MB** x64 build shows four concrete size-reduction layers:
 
 | Layer | Space Breakdown (Measured) | How It Shrinks the Image |
 |---|---|---|
 | **1. WinPE Core vs Full Windows 11** | `~20 GB` → **`940.5 MiB`** unpacked | Strips UWP/Store/WinRT apps, Edge/WebView2, Defender, Windows Update, System Restore, .NET GAC, Media Foundation codecs, Speech/OCR, and most inbox drivers. |
-| **2. Aggressive Component Stripping** | **`940.5 MiB`** → **`~520 MiB`** unpacked | • **`Windows\WinSxS`** (`285 MiB` non-hardlinked manifests/catalogs/backups; `887.9 MiB` including hardlinks) stripped down to only essential `comctl32`/`gdiplus`/`vcruntime` SxS DLLs.<br>• **`Windows\SysWOW64`** (`39.6 MiB`) removed entirely (Xemom1 WinPE 11 is pure **x64**).<br>• **`Windows\servicing`** (`10.1 MiB`), **`COMPONENTS`** hive (`5.5 MiB`), and empty 512 KB `*.TMContainer*.regtrans-ms` logs (`~10 MiB`) removed.<br>• **`Windows\Boot`** (`38.0 MiB`, 35 locales) & **`Windows\Fonts`** (`18.6 MiB`) pruned to 1–2 locales & minimal fonts.<br>• **`wbem`** (`13.6 MiB`), **`Dism`** (`8.1 MiB`), **`CatRoot`** (`6.8 MiB`) trimmed. |
-| **3. Lightweight Native Shell & Portable Tools** | **`< 15 MiB`** | Replaces XAML/ShellExperienceHost with a compact PE shell (`PECMD` / `WinXShell` / classic Explorer) plus small native Win32 tools (`7-Zip`, `PENetwork`, `ImDisk`, `Imagine`, `BootSectGui`, `DismGui`, `ChkDskGui`, `Notepad`, `Calc`, `Paint`). |
-| **4. WIM Single-Instancing + High-Ratio Compression** | **`~520 MiB`** → **`255.2 MiB`** | WIM SHA-1 deduplication + **LZX (Maximum)** or **LZMS Solid (ESD)** compression shrinks the stripped tree by ~60–72% (on stock ADK `winpe.wim`, LZX alone achieves **29.5%** of unique unpacked size: `940.5 MiB → 277.7 MiB`). |
+| **2. Aggressive Component Stripping** | **`940.5 MiB`** → **`~520 MiB`** unpacked | • **`Windows\WinSxS`** (`285 MiB` non-hardlinked manifests/catalogs/backups; `887.9 MiB` incl. hardlinks) pruned to essential `comctl32`/`gdiplus`/`vcruntime` SxS DLLs.<br>• **`Windows\SysWOW64`** (`39.6 MiB`) removed (pure **x64**).<br>• **`Windows\servicing`** (`10.1 MiB`), **`COMPONENTS`** (`5.5 MiB`), and empty 512 KB `*.regtrans-ms` logs (`~10 MiB`) deleted.<br>• **`Windows\Boot`** (`38.0 MiB`, 35 locales) & **`Windows\Fonts`** (`18.6 MiB`) pruned.<br>• **`wbem`** (`13.6 MiB`), **`Dism`** (`8.1 MiB`), **`CatRoot`** (`6.8 MiB`) trimmed. |
+| **3. Lightweight Native Shell & Portable Tools** | **`< 15 MiB`** | Replaces XAML/ShellExperienceHost with `PECMD` / `WinXShell` / classic Explorer + compact Win32 utilities (`7-Zip`, `PENetwork`, `ImDisk`, `DismGui`, etc.). |
+| **4. WIM Single-Instancing + High-Ratio Compression** | **`~520 MiB`** → **`255.2 MiB`** | WIM SHA-1 deduplication + **LZX Max** or **LZMS Solid (ESD)** shrinks the stripped tree by ~60–72% (stock ADK LZX achieves **29.5%**: `940.5 MiB → 277.7 MiB`). |
 
 ---
 
-## 2. Why Stock Flat-Boot WinPE Loses Registry Changes — And How This Patcher Solves It
+## 3. How Permanent Disk & Registry Persistence Works (Zero Drivers)
 
-Even if you apply `boot.wim` to an NTFS disk (`DISM /Apply-Image`) and boot it flat (non-RAMDisk):
+Even after applying `boot.wim` to an NTFS partition (`DISM /Apply-Image`) and booting flat (no RAMDisk):
+1. **FBWF (`fbwf.sys`)** starts at boot (`Start = 0`) and redirects NTFS writes to volatile RAM.
+2. **Volatile `MiniNT` Hives**: Under `BCD` `winpe=yes`, `ntoskrnl.exe` mounts `SYSTEM`, `SOFTWARE`, `DEFAULT`, `SAM`, and `SECURITY` as volatile (`HIVE_VOLATILE`).
+3. **Winlogon resets `SetupType`**: After launching `winpeshl.exe`, `winlogon.exe` resets `HKLM\SYSTEM\Setup\SetupType` from `1` to `0` in memory — breaking the next reboot unless restored before saving `SYSTEM`.
 
-1. **FBWF (`fbwf.sys`)** is `Start = 0` (boot-start) by default, redirecting disk writes into volatile RAM.
-2. **Volatile Registry Hives (`MiniNT`)**: With `BCD` `winpe=yes` (`/MININT`), `ntoskrnl.exe` mounts `SYSTEM`, `SOFTWARE`, `DEFAULT`, `SAM`, and `SECURITY` as in-memory volatile hives (`HIVE_VOLATILE`), so `RegFlushKey` never writes them back to `\Windows\System32\config\`.
-3. **Why simply setting `winpe=no` fails**: Booting WinPE without `/MININT` triggers `0x0000009A (SYSTEM_LICENSE_VIOLATION)` if `SYSTEM\Setup` is altered, or stalls waiting for full Windows OOBE/logon services absent from WinPE.
-4. **Winlogon resets `SetupType`**: Even if you save `HKLM\SYSTEM` live, `winlogon.exe` resets `HKLM\SYSTEM\Setup\SetupType` from `1` to `0` in memory right after starting `winpeshl.exe`, which breaks the next reboot unless restored prior to commit.
-
-### Our Zero-Driver, Verified Persistence Architecture
-
-`WinPE11DiskPatcher` embeds a 205 KB zero-dependency native C++ daemon (**`WinPEPersistSvc.exe`**) and applies 6 verified patches:
-
-1. **Disable FBWF (`ControlSet001\Services\fbwf\Start = 4`)** — all filesystem writes go straight to NTFS permanently.
-2. **Guarantee Boot Storage Drivers (`Start = 0`)** — forces `storahci`, `stornvme`, `disk`, `partmgr`, `volmgr`, `volmgrx`, `volsnap`, `mountmgr`, `pci`, `acpi`, `intelide`, `atapi`, `pciide` to `SERVICE_BOOT_START` and clears `StartOverride`.
-3. **Configure Flat-Boot UEFI + BIOS BCD** — removes RAMDisk (`boot.wim` / `boot.sdi`), points `device` & `osdevice` directly at the NTFS partition, sets `detecthal=yes` and `winpe=yes`.
-4. **Install `WinPEPersistSvc.exe` + Chain `winpeshl.ini`** — backs up any existing `winpeshl.ini` (preserving Xemom1's `PECMD` / `WinXShell` / `Explorer`) to `winpeshl.orig.ini` and runs `WinPEPersistSvc.exe`:
-   - Commits **`SOFTWARE` & `DEFAULT`** using `RegSaveKeyExW(..., REG_LATEST_FORMAT)` + **`RegReplaceKeyW`** (with `smss.exe` `PendingFileRenameOperations` boot-swap fallback), while deliberately preserving ephemeral **`SAM`/`SECURITY`** hives so `lsass.exe` never triggers `0xc000021a` on reboot.
-   - Commits **`Users\Default\NTUSER.DAT`** live.
-   - Restores **`SetupType = 1`**, **`SystemSetupInProgress = 1`**, and **`fbwf\Start = 4`**, strips conflicting `DOS Devices\X:` / `MountedDevices` entries, then commits **`SYSTEM`** live to `\Windows\System32\config\SYSTEM`.
-   - Runs automatically every 60s, on tray click ("Save All Changes Now"), via CLI (`WinPEPersistSvc.exe --save` / `--reboot` / `--shutdown`), and on `WM_QUERYENDSESSION` / `WM_ENDSESSION` / `CTRL_SHUTDOWN_EVENT`.
-5. **Transparent `X:\` Compatibility** — dynamically maps `X:` via `DefineDosDeviceW` only when `%SystemDrive% != X:` (avoiding static `DOS Devices\X:` conflicts with flat-boot `X:` mounts), so hardcoded `X:\` WinPE shortcuts continue working.
-6. **Optional Slimming & CompactOS** — disables `pagefile.sys` (~183 MB saved), optionally strips `Windows\servicing` + empty `.regtrans-ms` logs, and supports `/Compact` NTFS LZX compression.
+`WinPE11DiskPatcher` embeds both **x64** and **x86** builds of **`WinPEPersistSvc.exe`** and applies 6 verified patches:
+1. **Disable FBWF (`ControlSet001\Services\fbwf\Start = 4`)** — all disk writes persist directly to NTFS.
+2. **Guarantee Win7–11 Boot Storage Drivers (`Start = 0`)** — covers both legacy Win7 (`msahci`, `iaStor`, `nvstor`, `pciide`, `atapi`) and modern Win8–11 (`storahci`, `stornvme`, `UASPStor`, `vmbus`, `storvsc`, `viostor`).
+3. **Configure Flat-Boot UEFI + BIOS BCD** — removes RAMDisk (`boot.wim` / `boot.sdi`), sets `detecthal=yes`, `winpe=yes`, and distro-specific boot title.
+4. **Install Arch-Matched `WinPEPersistSvc.exe` + Chain Original Shell**:
+   - Preserves custom `SYSTEM\Setup\CmdLine` (`PEShell.exe` / `PECMD.exe`) into `winpe_orig_cmdline.txt` AND existing `winpeshl.ini` into `winpeshl.orig.ini`.
+   - Commits **`SOFTWARE` & `DEFAULT`** via `RegSaveKeyExW` + **`RegReplaceKeyW`** (with `smss.exe` `PendingFileRenameOperations` fallback), leaving ephemeral `SAM`/`SECURITY` untouched so `lsass.exe` never hits `0xc000021a`.
+   - Commits **`Users\Default\NTUSER.DAT` (`HKCU`)** live.
+   - Restores **`SetupType = 1`**, **`SystemSetupInProgress = 1`**, and **`fbwf\Start = 4`**, strips conflicting `DOS Devices\X:` / `MountedDevices`, then commits **`SYSTEM`** live.
+   - Syncs every 60s, on tray click, via CLI (`--save` / `--reboot` / `--shutdown`), and on `WM_QUERYENDSESSION` / `WM_ENDSESSION` / `CTRL_SHUTDOWN_EVENT`.
+5. **Dynamic `X:\` & `Y:\` Compatibility** — maps `X:` via `DefineDosDeviceW` only when `%SystemDrive% != X:`, and maps `Y:` when `HBCD_PE.ini` / `CdUsb.y` / `SSTR\MInst` / `Programs` exists on the boot disk.
+6. **External Companion Copy & CompactOS Guard** — copies HBCD/Strelec/XPE companion folders to the target disk, disables `pagefile.sys`, and auto-guards `/Compact` to Windows 10/11 only.
 
 ---
 
-## 3. Live QEMU Boot & Cold-Reboot Persistence Verification
+## 4. Live QEMU Boot & Cold-Reboot Verification
 
-We built a real GPT UEFI disk image from Microsoft Windows 11 `winpe.wim`, patched it with our tool, booted it in QEMU/OVMF, wrote a disk file (`X:\persist_marker.txt`) plus registry keys across **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, and **`HKCU`**, committed via `WinPEPersistSvc.exe --save`, cleanly shut down (`wpeutil shutdown`), and **cold-booted QEMU again**:
+Tested end-to-end in QEMU OVMF UEFI: cold-reboot verification across **NTFS disk file**, **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, **`HKCU`**, and live **`Y:\HBCD_PE.ini`** mapping:
 
-![QEMU WinPE 11 Cold-Reboot Persistence Verified](screenshots/qemu_winpe11_reboot_verified.png)
+![QEMU WinPE Cold-Reboot Persistence Verified](screenshots/qemu_winpe11_reboot_verified.png)
 
-And here is **`WinPE11DiskPatcher.exe` running live inside the disk-installed WinPE 11 in QEMU**:
+And **`WinPE Disk Patcher v1.1.0` running live inside the disk-installed persistent WinPE in QEMU**:
 
-![WinPE11DiskPatcher Running Live on Disk-Installed WinPE 11 in QEMU](screenshots/qemu_winpe11_gui_live.png)
+![WinPE Disk Patcher v1.1.0 Running Live in QEMU](screenshots/qemu_winpe11_gui_live.png)
 
 ---
 
-## 4. Usage
+## 5. Usage & Building from Source
 
-### Windows Native GUI (`WinPE11DiskPatcher.exe` x64 / `WinPE11DiskPatcher32.exe` x86)
-1. Run `WinPE11DiskPatcher.exe` as Administrator.
-2. Select your WinPE 11 `boot.wim` / `winpe.wim` (extract `\sources\boot.wim` from Xemom1's ISO or any WinPE 11 ISO).
-3. Click **Analyze Size** to inspect WIM compression, build metadata, and size breakdown.
-4. Choose your target mode:
-   - **Apply WIM to NTFS Partition (Flat Boot)** — installs directly to an NTFS partition and configures UEFI+BIOS flat-boot BCD.
-   - **Patch Existing WinPE Partition In-Place** — patches an already-extracted WinPE partition.
-   - **Create Bootable GPT VHDX Virtual Disk** — creates, partitions, installs, and patches a ready-to-boot VHDX.
-5. Click **Install & Patch to Disk** and verify with **Audit Target**.
-
-### CLI Options (Windows & Linux)
 ```bash
-# Inspect any WIM/ESD and print 255 MB size architecture breakdown
-WinPE11DiskPatcher.exe --inspect D:\sources\boot.wim
-./winpe11-patcher-linux --inspect winpe.wim
+# Inspect any WinPE 7-11 WIM/ESD (HBCD_PE, Sergei Strelec, Xemom1, ADK, Win7PE SE)
+WinPE11DiskPatcher.exe --inspect D:\HBCD_PE_x64\sources\boot.wim
+./winpe11-patcher-linux --detect /path/to/HBCD_PE/sources/boot.wim
 
-# Patch an extracted WinPE partition/directory in-place
+# Patch an extracted WinPE 7-11 partition/directory in-place
 WinPE11DiskPatcher.exe --patch E:\
 ./winpe11-patcher-linux --patch-dir /path/to/winpe_root
 
-# Build a complete UEFI-bootable GPT raw disk image directly on Linux (zero root!)
-./winpe11-patcher-linux --build-disk winpe.wim winpe11_persistent.img 2048
+# Build a complete UEFI-bootable GPT raw disk image directly on Linux (zero root)
+./winpe11-patcher-linux --build-disk winpe.wim winpe_persistent.img 2048
 
-# Inside booted WinPE 11: manual commit or persistent reboot/shutdown
-WinPEPersistSvc.exe --save
-WinPEPersistSvc.exe --reboot
-WinPEPersistSvc.exe --shutdown
-```
-
----
-
-## 5. Building from Source
-
-Zero third-party libraries; compiles cleanly with MinGW-w64 (producing binaries that import **only stock Windows DLLs**):
-
-```bash
-make all      # Compiles WinPEPersistSvc.exe, x64 & x86 Win32 GUI, Linux CLI, runs PE import audit & self-test
-make dist     # Packages portable ZIP, standalone EXEs, Linux binary, and SHA256SUMS.txt
+# Build all x64 + x86 binaries (Win7 SP1+ compatible, zero non-Windows DLLs)
+make dist
 ```

@@ -57,9 +57,14 @@ struct WimImageEntry {
     std::string name;
     std::string description;
     std::string arch;
+    int         archCode = -1; // 0=x86, 9=x64, 12=ARM64
     std::string editionId;
     std::string installType;
     std::string versionStr;
+    uint32_t    verMajor = 0;
+    uint32_t    verMinor = 0;
+    uint32_t    verBuild = 0;
+    uint32_t    verSpBuild = 0;
     uint64_t    totalBytes = 0;
     uint64_t    hardLinkBytes = 0;
     uint64_t    fileCount = 0;
@@ -198,16 +203,20 @@ static inline WimInfo ParseWimFile(const char* path) {
                 e.fileCount = ParseU64(ExtractXmlTag(block, "FILECOUNT"));
                 e.dirCount = ParseU64(ExtractXmlTag(block, "DIRCOUNT"));
                 std::string archNum = ExtractXmlTag(block, "ARCH");
-                if (archNum == "9") e.arch = "x64 (amd64)";
-                else if (archNum == "0") e.arch = "x86 (i386)";
-                else if (archNum == "12") e.arch = "ARM64";
-                else e.arch = archNum.empty() ? "Unknown" : archNum;
+                if (archNum == "9") { e.arch = "x64 (amd64)"; e.archCode = 9; }
+                else if (archNum == "0") { e.arch = "x86 (i386)"; e.archCode = 0; }
+                else if (archNum == "12") { e.arch = "ARM64"; e.archCode = 12; }
+                else { e.arch = archNum.empty() ? "Unknown" : archNum; e.archCode = -1; }
 
                 std::string maj = ExtractXmlTag(block, "MAJOR");
                 std::string min = ExtractXmlTag(block, "MINOR");
                 std::string bld = ExtractXmlTag(block, "BUILD");
                 std::string spb = ExtractXmlTag(block, "SPBUILD");
                 if (!maj.empty()) {
+                    e.verMajor   = (uint32_t)ParseU64(maj);
+                    e.verMinor   = (uint32_t)ParseU64(min);
+                    e.verBuild   = (uint32_t)ParseU64(bld);
+                    e.verSpBuild = (uint32_t)ParseU64(spb);
                     e.versionStr = maj + "." + min + "." + bld + (spb.empty() ? "" : "." + spb);
                 }
                 info.images.push_back(e);
@@ -218,6 +227,35 @@ static inline WimInfo ParseWimFile(const char* path) {
 
     fclose(f);
     return info;
+}
+
+// Inspect a PE binary (winload.exe / winload.efi / ntoskrnl.exe) to detect x64 vs x86 architecture.
+// Returns 9 for x64 (AMD64), 0 for x86 (i386), 12 for ARM64, or -1 if unreadable.
+static inline int DetectPeMachineArch(const char* pePath) {
+    FILE* f = fopen(pePath, "rb");
+    if (!f) return -1;
+    uint8_t dos[64] = {};
+    if (fread(dos, 1, 64, f) != 64 || dos[0] != 'M' || dos[1] != 'Z') {
+        fclose(f);
+        return -1;
+    }
+    uint32_t peOff = 0;
+    memcpy(&peOff, dos + 60, 4);
+    if (peOff > 0x100000 || fseek(f, (long)peOff, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    uint8_t peHdr[6] = {};
+    if (fread(peHdr, 1, 6, f) != 6 || peHdr[0] != 'P' || peHdr[1] != 'E' || peHdr[2] != 0 || peHdr[3] != 0) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    uint16_t machine = (uint16_t)(peHdr[4] | (peHdr[5] << 8));
+    if (machine == 0x8664) return 9;  // AMD64
+    if (machine == 0x014C) return 0;  // i386
+    if (machine == 0xAA64) return 12; // ARM64
+    return -1;
 }
 
 } // namespace winpe
