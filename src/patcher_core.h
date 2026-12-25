@@ -8,8 +8,8 @@
 #include <functional>
 #include "wim_parser.h"
 
-#define WPP_VERSION_STR  "1.1.0"
-#define WPP_VERSION_WSTR L"1.1.0"
+#define WPP_VERSION_STR  "1.1.1"
+#define WPP_VERSION_WSTR L"1.1.1"
 #define WPP_APP_TITLE    L"WinPE Disk Patcher & Persistent Installer"
 
 namespace winpe {

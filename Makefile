@@ -1,5 +1,5 @@
 # WinPE Disk Patcher & Persistent Installer (WinPE 7-11) - Build System
-VERSION := 1.1.0
+VERSION := 1.1.1
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres

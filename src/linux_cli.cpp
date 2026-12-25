@@ -177,14 +177,14 @@ static std::vector<uint8_t> BuildGptBcdDevice(const char* diskGuid, const char* 
 static void ScanCompanionItemsPosix(const std::string& isoRoot, DetectedWinPeProfile& prof) {
     if (!DirExists(isoRoot)) return;
     static const char* kCompanions[] = {
-        "HBCD_PE.ini", "CdUsb.y", "Programs", "PEPrograms",
-        "MInst", "SSTR/MInst", "Apps", "Tools", "PortableApps", "HBCD"
+        "HBCD_PE.ini", "HBCD_PE", "CustomDrivers", "CdUsb.y", "Programs", "PEPrograms",
+        "MInst", "SSTR/MInst", "Apps", "Tools", "PortableApps", "HBCD", "Version.txt"
     };
     for (const char* item : kCompanions) {
         if (PathExists(isoRoot + "/" + item)) {
             prof.companionItems.push_back(item);
             std::string lo = ToLowerAscii(item);
-            if (lo == "hbcd_pe.ini" || lo == "hbcd") {
+            if (lo == "hbcd_pe.ini" || lo == "hbcd_pe" || lo == "hbcd") {
                 prof.distro = WinPeDistro::HirensBootCdPe;
                 prof.usesYDriveTools = true;
             } else if (lo == "sstr/minst" || lo == "minst") {
@@ -435,6 +435,28 @@ PatchResult ExecuteInstallAndPatch(
               "wimapply '" + opts.sourcePath + "' " + std::to_string(opts.wimIndex) + " '" + osImg + "'", onLog) != 0) {
         res.summary = "Failed to apply WIM to NTFS partition image";
         return res;
+    }
+
+    if (opts.copyCompanionFolders && !prof.companionItems.empty()) {
+        prog(38, "Overlaying HBCD / Strelec / XPE companion folders onto NTFS image...");
+        std::string isoRoot = FindSourceIsoRoot(opts.sourcePath);
+        std::string stageDir = workDir + "/comp_stage";
+        std::string compWim  = workDir + "/companions.wim";
+        RunSh("mkdir -p '" + stageDir + "'", onLog);
+        for (const std::string& item : prof.companionItems) {
+            std::string srcItem = isoRoot + "/" + item;
+            std::string dstParent = stageDir + "/" + ParentDir(item);
+            if (item.find('/') != std::string::npos) {
+                RunSh("mkdir -p '" + dstParent + "'", onLog);
+            }
+            std::string dstItem = stageDir + "/" + item;
+            RunSh("cp -al '" + srcItem + "' '" + dstItem + "' 2>/dev/null || cp -a '" + srcItem + "' '" + dstItem + "'", onLog);
+        }
+        if (RunSh("wimcapture '" + stageDir + "' '" + compWim + "' --compress=none >/dev/null && "
+                  "wimapply '" + compWim + "' 1 '" + osImg + "' >/dev/null", onLog) == 0) {
+            log("[OK] Overlaid " + std::to_string(prof.companionItems.size()) + " ISO companion item(s) onto NTFS partition");
+        }
+        RunSh("rm -rf '" + stageDir + "' '" + compWim + "'", onLog);
     }
 
     prog(50, "Extracting & patching offline SYSTEM hive (Win7-11)...");

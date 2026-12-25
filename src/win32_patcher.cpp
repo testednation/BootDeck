@@ -235,14 +235,14 @@ static std::wstring FindSourceIsoRootW(const std::wstring& srcWimW) {
 static void ScanCompanionItemsW(const std::wstring& isoRoot, DetectedWinPeProfile& prof) {
     if (isoRoot.empty() || !DirExistsW(isoRoot)) return;
     static const wchar_t* kCompanions[] = {
-        L"HBCD_PE.ini", L"CdUsb.y", L"Programs", L"PEPrograms",
-        L"MInst", L"SSTR\\MInst", L"Apps", L"Tools", L"PortableApps", L"HBCD"
+        L"HBCD_PE.ini", L"HBCD_PE", L"CustomDrivers", L"CdUsb.y", L"Programs", L"PEPrograms",
+        L"MInst", L"SSTR\\MInst", L"Apps", L"Tools", L"PortableApps", L"HBCD", L"Version.txt"
     };
     for (const wchar_t* item : kCompanions) {
         if (PathExistsW(JoinPathW(isoRoot, item))) {
             std::string utf8 = WideToUtf8(item);
             prof.companionItems.push_back(utf8);
-            if (_wcsicmp(item, L"HBCD_PE.ini") == 0 || _wcsicmp(item, L"HBCD") == 0) {
+            if (_wcsicmp(item, L"HBCD_PE.ini") == 0 || _wcsicmp(item, L"HBCD_PE") == 0 || _wcsicmp(item, L"HBCD") == 0) {
                 prof.distro = WinPeDistro::HirensBootCdPe;
                 prof.distroLabel = WinPeDistroLabel(prof.distro);
                 prof.usesYDriveTools = true;

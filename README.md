@@ -54,15 +54,28 @@ Even after applying `boot.wim` to an NTFS partition (`DISM /Apply-Image`) and bo
 
 ---
 
-## 4. Live QEMU Boot & Cold-Reboot Verification
+## 4. Live QEMU Functional Test & Cold-Reboot Verification
 
-Tested end-to-end in QEMU OVMF UEFI: cold-reboot verification across **NTFS disk file**, **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, **`HKCU`**, and live **`Y:\HBCD_PE.ini`** mapping:
+### A. Real Hiren's BootCD PE x64 v2.0.2 ISO Deployed to Permanent GPT Disk
+Deployed the official **4.3 GB `HBCD_PE_x64_v2.0.2.iso`** (Windows 11 Build `22621`, `4.24 GB` unpacked `boot.wim` + `2.6 GB` `Programs/` + `HBCD_PE/` + `HBCD_PE.ini` + `CustomDrivers/`) directly to a 9 GB GPT NTFS disk (`zero RAMDisk`, `zero FBWF`, `no ISO attached`) and booted in QEMU OVMF UEFI:
+
+**UEFI Flat-Boot Directly Off Persistent GPT Hard Disk (`Boot0001 UEFI QEMU HARDDISK`):**
+![Deployed HBCD_PE v2.0.2 UEFI Boot Screen](screenshots/qemu_hbcd_pe_boot.png)
+
+**Boot #1 — Full Hiren's BootCD PE 2.0.2 Desktop & Start Menu (all 15+ HBCD tool categories loaded from overlaid disk `/Programs` + `Y:\ -> X:\` mapping while `WinPEPersistSvc.exe` commits `SOFTWARE`, `DEFAULT`, `NTUSER.DAT`, and `SYSTEM`):**
+![Deployed HBCD_PE v2.0.2 Live Desktop and Start Menu](screenshots/qemu_hbcd_pe_desktop_startmenu.png)
+
+**Cold Reboot #2 — Clean Reboot Back to Full Desktop (Chrome, Firefox, HBCD PE Menu, Control Panel, CMD) After 4-Hive Persistence Commit:**
+![Deployed HBCD_PE v2.0.2 Cold Reboot Verified](screenshots/qemu_hbcd_pe_cold_reboot.png)
+
+### B. Microsoft ADK WinPE 11 — 4-Layer Cold-Reboot Persistence & Live Patcher GUI
+Verified permanent survival across cold reboot for **NTFS disk files**, **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, **`HKCU`**, and live **`Y:\HBCD_PE.ini`** mapping:
 
 ![QEMU WinPE Cold-Reboot Persistence Verified](screenshots/qemu_winpe11_reboot_verified.png)
 
-And **`WinPE Disk Patcher v1.1.0` running live inside the disk-installed persistent WinPE in QEMU**:
+And **`WinPE Disk Patcher` running live inside the disk-installed persistent WinPE in QEMU**:
 
-![WinPE Disk Patcher v1.1.0 Running Live in QEMU](screenshots/qemu_winpe11_gui_live.png)
+![WinPE Disk Patcher Running Live in QEMU](screenshots/qemu_winpe11_gui_live.png)
 
 ---
 
