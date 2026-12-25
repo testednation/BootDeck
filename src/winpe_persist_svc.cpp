@@ -1,0 +1,554 @@
+// WinPEPersistSvc - Native Win32 C++ Persistence Daemon for Disk-Installed WinPE 11
+// Zero-dependency (stock Windows system DLLs only).
+// Handles:
+//   1. Native Kernel R/W mode (WinPEMode=0): periodic + shutdown RegFlushKey & volume flush
+//   2. MiniNT Compat mode (WinPEMode=1): atomic RegSaveKeyExW hive commit to \Windows\System32\config
+//   3. Transparent X:\ -> %SystemDrive%\ DOS device mapping for hardcoded WinPE tools
+//   4. Original WinPE shell chaining (winpeshl.orig.ini / PECMD / WinXShell / startnet.cmd)
+//   5. Graceful persistent reboot/shutdown via WM_QUERYENDSESSION / WM_ENDSESSION / CTRL_SHUTDOWN_EVENT
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <wchar.h>
+#include <string>
+#include <vector>
+
+#ifndef REG_LATEST_FORMAT
+#define REG_LATEST_FORMAT 0x00000002
+#endif
+
+static const wchar_t* kAppName = L"WinPEPersistSvc";
+static const wchar_t* kWndClass = L"WinPEPersistSvcHiddenWnd";
+static const UINT kTimerId = 1001;
+static const UINT kAutoSaveIntervalMs = 60000; // 60 seconds
+static const UINT WM_TRAYICON = WM_APP + 1;
+static const UINT ID_TRAY_SAVE = 2001;
+static const UINT ID_TRAY_REBOOT = 2002;
+static const UINT ID_TRAY_SHUTDOWN = 2003;
+static const UINT ID_TRAY_STATUS = 2004;
+static const UINT ID_TRAY_EXIT = 2005;
+
+static bool g_isMiniNT = false;
+static bool g_logToSerial = false;
+static wchar_t g_sysDrive[8] = L"C:";
+static wchar_t g_winDir[MAX_PATH] = L"C:\\Windows";
+static wchar_t g_logPath[MAX_PATH] = L"C:\\WinPEPersist.log";
+static DWORD g_saveCount = 0;
+static SYSTEMTIME g_lastSaveTime = {};
+static NOTIFYICONDATAW g_nid = {};
+static bool g_trayAdded = false;
+
+static void LogLine(const wchar_t* fmt, ...) {
+    wchar_t msg[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf_s(msg, _countof(msg), _TRUNCATE, fmt, ap);
+    va_end(ap);
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t line[1200];
+    _snwprintf_s(line, _countof(line), _TRUNCATE,
+        L"[%04u-%02u-%02u %02u:%02u:%02u] %s\r\n",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, msg);
+
+    // Append to UTF-8 log file on persistent system drive
+    char utf8[2400];
+    int n = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8), NULL, NULL);
+    if (n > 1) {
+        HANDLE h = CreateFileW(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            WriteFile(h, utf8, (DWORD)(n - 1), &written, NULL);
+            FlushFileBuffers(h);
+            CloseHandle(h);
+        }
+        if (g_logToSerial) {
+            HANDLE hs = CreateFileW(L"\\\\.\\COM1", GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+            if (hs != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                WriteFile(hs, utf8, (DWORD)(n - 1), &written, NULL);
+                CloseHandle(hs);
+            }
+        }
+    }
+}
+
+static bool EnablePrivilege(const wchar_t* privName) {
+    HANDLE hTok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hTok))
+        return false;
+    LUID luid = {};
+    bool ok = false;
+    if (LookupPrivilegeValueW(NULL, privName, &luid)) {
+        TOKEN_PRIVILEGES tp = {};
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        AdjustTokenPrivileges(hTok, FALSE, &tp, sizeof(tp), NULL, NULL);
+        ok = (GetLastError() == ERROR_SUCCESS);
+    }
+    CloseHandle(hTok);
+    return ok;
+}
+
+static void InitEnvironment() {
+    DWORD n = GetEnvironmentVariableW(L"SystemDrive", g_sysDrive, _countof(g_sysDrive));
+    if (n == 0 || n >= _countof(g_sysDrive)) wcscpy_s(g_sysDrive, L"C:");
+    n = GetWindowsDirectoryW(g_winDir, _countof(g_winDir));
+    if (n == 0 || n >= _countof(g_winDir)) _snwprintf_s(g_winDir, _countof(g_winDir), _TRUNCATE, L"%s\\Windows", g_sysDrive);
+    _snwprintf_s(g_logPath, _countof(g_logPath), _TRUNCATE, L"%s\\WinPEPersist.log", g_sysDrive);
+
+    // Detect MiniNT (volatile WinPE registry mode) vs Native Kernel R/W mode
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\MiniNT", 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        g_isMiniNT = true;
+        RegCloseKey(hKey);
+    } else {
+        g_isMiniNT = false;
+    }
+
+    // Check if serial debug logging requested via marker file
+    wchar_t dbgMarker[MAX_PATH];
+    _snwprintf_s(dbgMarker, _countof(dbgMarker), _TRUNCATE, L"%s\\Windows\\System32\\winpe_serial_log.tag", g_sysDrive);
+    if (GetFileAttributesW(dbgMarker) != INVALID_FILE_ATTRIBUTES) {
+        g_logToSerial = true;
+    }
+}
+
+static void EnsureXDriveMapping() {
+    if (_wcsicmp(g_sysDrive, L"X:") == 0) return;
+    DWORD attr = GetFileAttributesW(L"X:\\Windows");
+    if (attr != INVALID_FILE_ATTRIBUTES) return;
+
+    wchar_t target[16];
+    _snwprintf_s(target, _countof(target), _TRUNCATE, L"%s\\", g_sysDrive);
+    if (DefineDosDeviceW(0, L"X:", target)) {
+        LogLine(L"Mapped X:\\ -> %s transparently for legacy WinPE apps.", target);
+    }
+}
+
+static bool QueueBootRename(const wchar_t* srcPath, const wchar_t* dstPath) {
+    // MoveFileExW with MOVEFILE_DELAY_UNTIL_REBOOT appends to
+    // HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\PendingFileRenameOperations
+    // which smss.exe executes BEFORE NtInitializeRegistry loads SOFTWARE/DEFAULT/SAM/SECURITY!
+    if (dstPath == NULL) {
+        return MoveFileExW(srcPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT) != FALSE;
+    }
+    return MoveFileExW(srcPath, dstPath, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING) != FALSE;
+}
+
+static bool SaveAndCommitHive(HKEY hRoot, const wchar_t* subKey, const wchar_t* destHivePath, bool allowDeferred) {
+    HKEY hKey = hRoot;
+    bool opened = false;
+    if (subKey && subKey[0]) {
+        LONG rc = RegOpenKeyExW(hRoot, subKey, 0, KEY_READ, &hKey);
+        if (rc != ERROR_SUCCESS) {
+            LogLine(L"SaveAndCommitHive: RegOpenKeyEx(%s) failed (%ld)", subKey, rc);
+            return false;
+        }
+        opened = true;
+    }
+
+    wchar_t tmpPath[MAX_PATH];
+    _snwprintf_s(tmpPath, _countof(tmpPath), _TRUNCATE, L"%s.persist.new", destHivePath);
+    DeleteFileW(tmpPath);
+
+    LONG rc = RegSaveKeyExW(hKey, tmpPath, NULL, REG_LATEST_FORMAT);
+    if (rc != ERROR_SUCCESS) {
+        rc = RegSaveKeyW(hKey, tmpPath, NULL);
+    }
+    if (opened) RegCloseKey(hKey);
+
+    if (rc != ERROR_SUCCESS) {
+        LogLine(L"SaveAndCommitHive: RegSaveKeyEx(%s) failed (%ld)", destHivePath, rc);
+        DeleteFileW(tmpPath);
+        return false;
+    }
+
+    // Flush the staged hive file to NTFS disk before swap
+    HANDLE hf = CreateFileW(tmpPath, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+    if (hf != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(hf);
+        CloseHandle(hf);
+    }
+
+    wchar_t log1[MAX_PATH], log2[MAX_PATH], bakPath[MAX_PATH];
+    _snwprintf_s(log1, _countof(log1), _TRUNCATE, L"%s.LOG1", destHivePath);
+    _snwprintf_s(log2, _countof(log2), _TRUNCATE, L"%s.LOG2", destHivePath);
+    _snwprintf_s(bakPath, _countof(bakPath), _TRUNCATE, L"%s.persist.bak", destHivePath);
+
+    // 1. Try direct live atomic replace (succeeds immediately for SYSTEM & NTUSER.DAT in MiniNT!)
+    DeleteFileW(log1);
+    DeleteFileW(log2);
+    if (MoveFileExW(tmpPath, destHivePath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        LogLine(L"Committed hive LIVE -> %s OK", destHivePath);
+        return true;
+    }
+    DWORD moveErr = GetLastError();
+
+    // 2. If kernel holds a handle (SOFTWARE, DEFAULT, SAM, SECURITY): try official RegReplaceKeyW first
+    if (allowDeferred && subKey && subKey[0]) {
+        DeleteFileW(bakPath);
+        LONG repRc = RegReplaceKeyW(hRoot, subKey, tmpPath, bakPath);
+        if (repRc == ERROR_SUCCESS) {
+            LogLine(L"Committed hive via RegReplaceKeyW -> %s OK", destHivePath);
+            return true;
+        }
+        LogLine(L"RegReplaceKeyW(%s) returned %ld (MoveFileEx=%lu); staging via smss PendingFileRenameOperations",
+                subKey, repRc, moveErr);
+
+        // 3. Bulletproof fallback: queue smss.exe pre-hive-load rename in SYSTEM\CurrentControlSet\Control\Session Manager!
+        // Because SYSTEM is committed LIVE right after this, smss.exe will atomically swap this hive
+        // on the very next boot BEFORE ntoskrnl opens SOFTWARE/DEFAULT/SAM/SECURITY!
+        QueueBootRename(log1, NULL);
+        QueueBootRename(log2, NULL);
+        if (QueueBootRename(tmpPath, destHivePath)) {
+            LogLine(L"Staged hive for smss boot-swap -> %s OK", destHivePath);
+            return true;
+        }
+        LogLine(L"QueueBootRename(%s) failed (%lu)", destHivePath, GetLastError());
+    }
+
+    DeleteFileW(tmpPath);
+    return false;
+}
+
+static void FlushSystemVolume() {
+    wchar_t volPath[16];
+    _snwprintf_s(volPath, _countof(volPath), _TRUNCATE, L"\\\\.\\%s", g_sysDrive);
+    HANDLE hVol = CreateFileW(volPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, 0, NULL);
+    if (hVol != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(hVol);
+        CloseHandle(hVol);
+    }
+}
+
+static void EnsureSystemBootKeysForNextBoot() {
+    // Winlogon resets HKLM\SYSTEM\Setup\SetupType from 1 to 0 in memory after launching winpeshl.exe!
+    // Restore SetupType=1 & SystemSetupInProgress=1 & fbwf\Start=4 right before committing SYSTEM
+    // so the next boot always launches the WinPE shell cleanly without 0x9A BSOD or login hang.
+    HKEY hSetup = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", 0, KEY_WRITE, &hSetup) == ERROR_SUCCESS) {
+        DWORD one = 1;
+        RegSetValueExW(hSetup, L"SetupType", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
+        RegSetValueExW(hSetup, L"SystemSetupInProgress", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
+        RegCloseKey(hSetup);
+    }
+    HKEY hFbwf = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\ControlSet001\\Services\\fbwf", 0, KEY_WRITE, &hFbwf) == ERROR_SUCCESS) {
+        DWORD four = 4;
+        RegSetValueExW(hFbwf, L"Start", 0, REG_DWORD, (const BYTE*)&four, sizeof(four));
+        RegCloseKey(hFbwf);
+    }
+    // Remove static DOS Devices\X: if present (shadows real flat-boot X: volume and causes 0xc000021a!)
+    HKEY hDos = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\ControlSet001\\Control\\Session Manager\\DOS Devices",
+                      0, KEY_WRITE, &hDos) == ERROR_SUCCESS) {
+        RegDeleteValueW(hDos, L"X:");
+        RegCloseKey(hDos);
+    }
+    // Clear MountedDevices so mountmgr cleanly binds X: to the boot partition even if moved to another PC/port
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SYSTEM\\MountedDevices");
+}
+
+static void CleanupOldPendingRenames() {
+    // Clear stale PendingFileRenameOperations from previous boot before queueing fresh hive swaps
+    HKEY hSm = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+                      0, KEY_WRITE, &hSm) == ERROR_SUCCESS) {
+        RegDeleteValueW(hSm, L"PendingFileRenameOperations");
+        RegCloseKey(hSm);
+    }
+}
+
+static bool CommitAllChanges(const wchar_t* reason) {
+    LogLine(L"CommitAllChanges triggered (%s) [mode=%s]",
+            reason, g_isMiniNT ? L"MiniNT-AtomicCommit" : L"NativeKernel-RW");
+
+    RegFlushKey(HKEY_LOCAL_MACHINE);
+    RegFlushKey(HKEY_USERS);
+    RegFlushKey(HKEY_CURRENT_USER);
+
+    bool ok = true;
+    if (g_isMiniNT) {
+        wchar_t cfgDir[MAX_PATH];
+        _snwprintf_s(cfgDir, _countof(cfgDir), _TRUNCATE, L"%s\\System32\\config", g_winDir);
+
+        CleanupOldPendingRenames();
+
+        wchar_t path[MAX_PATH];
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\SOFTWARE", cfgDir);
+        if (!SaveAndCommitHive(HKEY_LOCAL_MACHINE, L"SOFTWARE", path, true)) ok = false;
+
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\DEFAULT", cfgDir);
+        SaveAndCommitHive(HKEY_USERS, L".DEFAULT", path, true);
+
+        // NOTE: Do NOT replace SAM or SECURITY in WinPE!
+        // WinPE runs under NT AUTHORITY\SYSTEM and regenerates ephemeral LSA secrets in SECURITY at boot;
+        // replacing SECURITY with a runtime snapshot causes lsass.exe to exit with 0xc000021a on reboot.
+
+        // Save default user profile NTUSER.DAT
+        wchar_t ntuser[MAX_PATH];
+        _snwprintf_s(ntuser, _countof(ntuser), _TRUNCATE, L"%s\\Users\\Default\\NTUSER.DAT", g_sysDrive);
+        if (GetFileAttributesW(ntuser) != INVALID_FILE_ATTRIBUTES) {
+            SaveAndCommitHive(HKEY_CURRENT_USER, NULL, ntuser, false);
+        }
+
+        // MUST commit SYSTEM LAST so it contains SetupType=1 + PendingFileRenameOperations for SOFTWARE/DEFAULT/SAM/SECURITY!
+        EnsureSystemBootKeysForNextBoot();
+        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\SYSTEM", cfgDir);
+        if (!SaveAndCommitHive(HKEY_LOCAL_MACHINE, L"SYSTEM", path, false)) ok = false;
+    }
+
+    FlushSystemVolume();
+    g_saveCount++;
+    GetLocalTime(&g_lastSaveTime);
+    LogLine(L"CommitAllChanges finished (#%lu, ok=%d)", g_saveCount, ok ? 1 : 0);
+    return ok;
+}
+
+static void LaunchOriginalShell() {
+    wchar_t origIni[MAX_PATH];
+    _snwprintf_s(origIni, _countof(origIni), _TRUNCATE, L"%s\\System32\\winpeshl.orig.ini", g_winDir);
+
+    bool launchedAny = false;
+    if (GetFileAttributesW(origIni) != INVALID_FILE_ATTRIBUTES) {
+        // Parse [LaunchApp] AppPath=... and [LaunchApps] lines
+        wchar_t appPath[MAX_PATH] = {};
+        if (GetPrivateProfileStringW(L"LaunchApp", L"AppPath", L"", appPath, _countof(appPath), origIni) > 0) {
+            wchar_t exp[MAX_PATH];
+            ExpandEnvironmentStringsW(appPath, exp, _countof(exp));
+            STARTUPINFOW si = { sizeof(si) };
+            PROCESS_INFORMATION pi = {};
+            if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                LogLine(L"Launched original [LaunchApp]: %s", exp);
+                launchedAny = true;
+            }
+        }
+        wchar_t sectionBuf[8192] = {};
+        DWORD len = GetPrivateProfileSectionW(L"LaunchApps", sectionBuf, _countof(sectionBuf), origIni);
+        if (len > 0) {
+            for (const wchar_t* p = sectionBuf; *p; p += wcslen(p) + 1) {
+                std::wstring line(p);
+                // Format in winpeshl.ini can be "exe, arg1, arg2" or "exe"
+                std::wstring cmd;
+                size_t comma = line.find(L',');
+                if (comma != std::wstring::npos) {
+                    std::wstring exe = line.substr(0, comma);
+                    std::wstring args = line.substr(comma + 1);
+                    // Replace commas in args with spaces
+                    for (wchar_t& ch : args) if (ch == L',') ch = L' ';
+                    cmd = L"\"" + exe + L"\" " + args;
+                } else {
+                    cmd = line;
+                }
+                wchar_t exp[1024];
+                ExpandEnvironmentStringsW(cmd.c_str(), exp, _countof(exp));
+                STARTUPINFOW si = { sizeof(si) };
+                PROCESS_INFORMATION pi = {};
+                if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    LogLine(L"Launched original [LaunchApps]: %s", exp);
+                    launchedAny = true;
+                }
+            }
+        }
+    }
+
+    if (!launchedAny) {
+        // Fallback: launch cmd.exe /k startnet.cmd
+        wchar_t cmdLine[512];
+        _snwprintf_s(cmdLine, _countof(cmdLine), _TRUNCATE, L"\"%s\\System32\\cmd.exe\" /k \"%s\\System32\\startnet.cmd\"", g_winDir, g_winDir);
+        STARTUPINFOW si = { sizeof(si) };
+        PROCESS_INFORMATION pi = {};
+        if (CreateProcessW(NULL, cmdLine, NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, NULL, &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            LogLine(L"Launched fallback shell: %s", cmdLine);
+        }
+    }
+}
+
+static void DoPersistentPowerAction(bool reboot) {
+    CommitAllChanges(reboot ? L"UserReboot" : L"UserShutdown");
+    EnablePrivilege(SE_SHUTDOWN_NAME);
+    UINT flags = (reboot ? EWX_REBOOT : EWX_POWEROFF) | EWX_FORCEIFHUNG;
+    if (!ExitWindowsEx(flags, SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_MAINTENANCE)) {
+        InitiateSystemShutdownExW(NULL, NULL, 0, TRUE, reboot ? TRUE : FALSE,
+                                  SHTDN_REASON_MAJOR_OPERATINGSYSTEM);
+    }
+}
+
+static BOOL WINAPI ConsoleCtrlHandler(DWORD ctrlType) {
+    if (ctrlType == CTRL_SHUTDOWN_EVENT || ctrlType == CTRL_LOGOFF_EVENT || ctrlType == CTRL_CLOSE_EVENT) {
+        CommitAllChanges(L"ConsoleShutdownEvent");
+        return FALSE;
+    }
+    return FALSE;
+}
+
+static LRESULT CALLBACK HiddenWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_TIMER:
+            if (wp == kTimerId) {
+                CommitAllChanges(L"PeriodicAutoSave");
+            }
+            return 0;
+
+        case WM_QUERYENDSESSION:
+            CommitAllChanges(L"WM_QUERYENDSESSION");
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wp) CommitAllChanges(L"WM_ENDSESSION");
+            return 0;
+
+        case WM_TRAYICON:
+            if (lp == WM_RBUTTONUP || lp == WM_LBUTTONUP) {
+                HMENU hMenu = CreatePopupMenu();
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_SAVE, L"Save All Changes Now");
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_STATUS, L"Persistence Status...");
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_REBOOT, L"Persistent Reboot");
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_SHUTDOWN, L"Persistent Shutdown");
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Stop Persistence Monitor");
+                POINT pt;
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd);
+                TrackPopupMenu(hMenu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd, NULL);
+                DestroyMenu(hMenu);
+            }
+            return 0;
+
+        case WM_COMMAND:
+            switch (LOWORD(wp)) {
+                case ID_TRAY_SAVE:
+                    CommitAllChanges(L"ManualTrayClick");
+                    break;
+                case ID_TRAY_STATUS: {
+                    wchar_t info[512];
+                    _snwprintf_s(info, _countof(info), _TRUNCATE,
+                        L"WinPE 11 Persistent Disk Service\n\n"
+                        L"Mode: %s\n"
+                        L"System Drive: %s\n"
+                        L"Commits Performed: %lu\n"
+                        L"Last Commit: %02u:%02u:%02u\n"
+                        L"Log: %s",
+                        g_isMiniNT ? L"MiniNT Flat-Boot (Atomic Hive Commit)" : L"Native Kernel R/W (Direct NTFS + Registry)",
+                        g_sysDrive, g_saveCount,
+                        g_lastSaveTime.wHour, g_lastSaveTime.wMinute, g_lastSaveTime.wSecond,
+                        g_logPath);
+                    MessageBoxW(hwnd, info, kAppName, MB_OK | MB_ICONINFORMATION);
+                    break;
+                }
+                case ID_TRAY_REBOOT:
+                    DoPersistentPowerAction(true);
+                    break;
+                case ID_TRAY_SHUTDOWN:
+                    DoPersistentPowerAction(false);
+                    break;
+                case ID_TRAY_EXIT:
+                    CommitAllChanges(L"UserExit");
+                    PostQuitMessage(0);
+                    break;
+            }
+            return 0;
+
+        case WM_DESTROY:
+            if (g_trayAdded) Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            PostQuitMessage(0);
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
+    InitEnvironment();
+    EnablePrivilege(SE_BACKUP_NAME);
+    EnablePrivilege(SE_RESTORE_NAME);
+    EnablePrivilege(SE_SHUTDOWN_NAME);
+
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool modeSave = false, modeStatus = false, modeReboot = false, modeShutdown = false, noShell = false;
+    for (int i = 1; i < argc; i++) {
+        if (_wcsicmp(argv[i], L"--save") == 0) modeSave = true;
+        else if (_wcsicmp(argv[i], L"--status") == 0) modeStatus = true;
+        else if (_wcsicmp(argv[i], L"--reboot") == 0) modeReboot = true;
+        else if (_wcsicmp(argv[i], L"--shutdown") == 0) modeShutdown = true;
+        else if (_wcsicmp(argv[i], L"--no-shell") == 0) noShell = true;
+    }
+    if (argv) LocalFree(argv);
+
+    if (modeSave) {
+        return CommitAllChanges(L"CLI--save") ? 0 : 1;
+    }
+    if (modeReboot) {
+        DoPersistentPowerAction(true);
+        return 0;
+    }
+    if (modeShutdown) {
+        DoPersistentPowerAction(false);
+        return 0;
+    }
+    if (modeStatus) {
+        wchar_t info[512];
+        _snwprintf_s(info, _countof(info), _TRUNCATE,
+            L"WinPEPersistSvc Status: Mode=%s Drive=%s Log=%s",
+            g_isMiniNT ? L"MiniNT-AtomicCommit" : L"NativeKernel-RW", g_sysDrive, g_logPath);
+        LogLine(L"%s", info);
+        return 0;
+    }
+
+    // Daemon mode (launched at boot by winpeshl.ini)
+    SetProcessShutdownParameters(0x3FF, SHUTDOWN_NORETRY);
+    SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
+
+    LogLine(L"WinPEPersistSvc started. Mode=%s SystemDrive=%s",
+            g_isMiniNT ? L"MiniNT-AtomicCommit" : L"NativeKernel-RW", g_sysDrive);
+
+    EnsureXDriveMapping();
+    if (!noShell) {
+        LaunchOriginalShell();
+    }
+
+    WNDCLASSEXW wc = { sizeof(wc) };
+    wc.lpfnWndProc = HiddenWndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = kWndClass;
+    RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowExW(0, kWndClass, kAppName, 0, 0, 0, 0, 0, NULL, NULL, hInst, NULL);
+    if (!hwnd) return 1;
+
+    // Try adding tray icon (succeeds when Explorer/WinXShell taskbar is present)
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = LoadIconW(NULL, IDI_SHIELD);
+    wcscpy_s(g_nid.szTip, g_isMiniNT
+        ? L"WinPE 11 Persistent Disk (Atomic Hive Sync Active)"
+        : L"WinPE 11 Persistent Disk (Native Kernel R/W Active)");
+    g_trayAdded = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);
+
+    SetTimer(hwnd, kTimerId, kAutoSaveIntervalMs, NULL);
+
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    return 0;
+}

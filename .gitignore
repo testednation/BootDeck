@@ -1,0 +1,11 @@
+build/
+*.o
+*.res
+*.img
+*.vhdx
+*.vhd
+*.wim
+*.esd
+*.iso
+*.ppm
+src/embedded_persist_svc.h

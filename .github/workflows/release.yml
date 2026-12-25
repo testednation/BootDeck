@@ -1,0 +1,89 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to attach binaries to'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & libhivex toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mingw-w64 libhivex-dev zip
+
+      - name: Build x64, x86, WinPEPersistSvc, Linux CLI, Audit PE & Package
+        run: |
+          make dist
+          VER=$(grep -oP '^VERSION\s*:=\s*\K[0-9]+\.[0-9]+\.[0-9]+' Makefile)
+          echo "VERSION=$VER" >> "$GITHUB_ENV"
+
+      - name: Upload built release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpe11-disk-patcher-dist
+          path: build/dist/*
+
+  verify-windows-and-publish:
+    needs: build-and-release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: winpe11-disk-patcher-dist
+          path: build/dist
+
+      - name: Smoke test native Windows x64 and x86 binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = (Select-String -Path Makefile -Pattern '^VERSION\s*:=\s*([0-9]+\.[0-9]+\.[0-9]+)').Matches[0].Groups[1].Value
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append
+          foreach ($arch in @("x64", "x86")) {
+            $exe = ".\build\dist\WinPE11DiskPatcher-$ver-$arch.exe"
+            foreach ($arg in @("--version", "--self-test")) {
+              $p = Start-Process -FilePath $exe -ArgumentList $arg -Wait -PassThru -NoNewWindow
+              if ($p.ExitCode -ne 0) { throw "$exe $arg failed with exit code $($p.ExitCode)" }
+            }
+          }
+
+      - name: Publish binaries to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:VERSION
+          $tag = if ("${{ inputs.tag }}") { "${{ inputs.tag }}" } elseif ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$ver" }
+          $assets = @(
+            "build\dist\WinPE11DiskPatcher-$ver.zip",
+            "build\dist\WinPE11DiskPatcher-$ver-x64.exe",
+            "build\dist\WinPE11DiskPatcher-$ver-x86.exe",
+            "build\dist\WinPEPersistSvc-$ver-x64.exe",
+            "build\dist\winpe11-patcher-linux-$ver-x64",
+            "build\dist\SHA256SUMS.txt"
+          )
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag @assets --title "WinPE 11 Disk Patcher $ver" --generate-notes
+          }
