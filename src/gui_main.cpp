@@ -64,6 +64,7 @@ struct AppState {
     HFONT hFontMono = NULL;
     HBRUSH hBgBrush = NULL;
     HBRUSH hCardBrush = NULL;
+    HICON  hAppIcon = NULL;
     bool busy = false;
     winpe::WimInfo loadedWim;
     winpe::DetectedWinPeProfile loadedProfile;
@@ -428,14 +429,18 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             DeleteObject(hAccent);
 
             SetBkMode(hdc, TRANSPARENT);
+            if (g_app.hAppIcon) {
+                DrawIconEx(hdc, 18, 11, g_app.hAppIcon, 40, 40, 0, NULL, DI_NORMAL);
+            }
+            int textX = g_app.hAppIcon ? 68 : 20;
             SetTextColor(hdc, RGB(255, 255, 255));
             HFONT oldF = (HFONT)SelectObject(hdc, g_app.hFontTitle);
-            TextOutW(hdc, 20, 12, WPP_APP_TITLE, (int)wcslen(WPP_APP_TITLE));
+            TextOutW(hdc, textX, 12, WPP_APP_TITLE, (int)wcslen(WPP_APP_TITLE));
 
             SetTextColor(hdc, RGB(176, 198, 228));
             SelectObject(hdc, g_app.hFontSub);
-            const wchar_t* sub = L"WinPE 7 / 8 / 8.1 / 10 / 11 (x64 & x86)  |  HBCD_PE, Sergei Strelec, Xemom1, Win10XPE & ADK  |  Permanent Disk";
-            TextOutW(hdc, 20, 38, sub, (int)wcslen(sub));
+            const wchar_t* sub = L"WinPE 7 / 8 / 8.1 / 10 / 11 (x64 & x86)  |  HBCD_PE, Sergei Strelec, Xemom1, Win10XPE & ADK";
+            TextOutW(hdc, textX, 38, sub, (int)wcslen(sub));
 
             // Right version pill
 #ifdef _WIN64
@@ -693,13 +698,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     InitCommonControlsEx(&icc);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
+    HICON hBigIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
+    HICON hSmlIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    g_app.hAppIcon = hBigIcon ? hBigIcon : LoadIconW(NULL, IDI_SHIELD);
+
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = MainWndProc;
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.hIcon = LoadIconW(NULL, IDI_SHIELD);
+    wc.hIcon = g_app.hAppIcon;
+    wc.hIconSm = hSmlIcon ? hSmlIcon : g_app.hAppIcon;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"WinPE11DiskPatcherWnd";
     RegisterClassExW(&wc);

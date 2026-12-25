@@ -594,7 +594,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
-    g_nid.hIcon = LoadIconW(NULL, IDI_SHIELD);
+    HICON hTrayIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
+    g_nid.hIcon = hTrayIcon ? hTrayIcon : LoadIconW(NULL, IDI_SHIELD);
     wcscpy_s(g_nid.szTip, g_isMiniNT
         ? L"WinPE 7-11 Persistent Disk (Atomic Hive Sync Active)"
         : L"WinPE 7-11 Persistent Disk (Native Kernel R/W Active)");

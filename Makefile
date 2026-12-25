@@ -1,5 +1,5 @@
 # WinPE Disk Patcher & Persistent Installer (WinPE 7-11) - Build System
-VERSION := 1.1.1
+VERSION := 1.2.0
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres
@@ -24,24 +24,24 @@ GUI_LIBS := -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -ladvapi32 -luser32 -
 
 all: build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/winpe11-patcher-linux audit test
 
-build/WinPEPersistSvc.exe: src/winpe_persist_svc.cpp
-	@mkdir -p build
-	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va $< -o $@ $(SVC_LIBS)
-
-build/WinPEPersistSvc32.exe: src/winpe_persist_svc.cpp
-	@mkdir -p build
-	$(CXX32) $(WIN_COMMON) $< -o $@ $(SVC_LIBS)
-
-src/embedded_persist_svc.h: build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
-	python3 -c 'd64=open("build/WinPEPersistSvc.exe","rb").read(); d32=open("build/WinPEPersistSvc32.exe","rb").read(); f=open("$@","w"); f.write("// Auto-generated x64 + x86 WinPEPersistSvc payloads\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"); f.write("static const size_t kEmbeddedPersistSvcSize = %d;\nstatic const uint8_t kEmbeddedPersistSvcData[] = {\n" % len(d64)); [f.write("    "+", ".join("0x%02X"%b for b in d64[i:i+16])+",\n") for i in range(0,len(d64),16)]; f.write("};\n"); f.write("static const size_t kEmbeddedPersistSvc32Size = %d;\nstatic const uint8_t kEmbeddedPersistSvc32Data[] = {\n" % len(d32)); [f.write("    "+", ".join("0x%02X"%b for b in d32[i:i+16])+",\n") for i in range(0,len(d32),16)]; f.write("};\n")'
-
-build/obj-x64/app.res: res/app.rc res/app.manifest
+build/obj-x64/app.res: res/app.rc res/app.manifest res/app.ico
 	@mkdir -p build/obj-x64
 	cd res && $(RC64) -i app.rc -o ../$@ -O coff
 
-build/obj-x86/app.res: res/app.rc res/app.manifest
+build/obj-x86/app.res: res/app.rc res/app.manifest res/app.ico
 	@mkdir -p build/obj-x86
 	cd res && $(RC32) -i app.rc -o ../$@ -O coff
+
+build/WinPEPersistSvc.exe: src/winpe_persist_svc.cpp build/obj-x64/app.res
+	@mkdir -p build
+	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va src/winpe_persist_svc.cpp build/obj-x64/app.res -o $@ $(SVC_LIBS)
+
+build/WinPEPersistSvc32.exe: src/winpe_persist_svc.cpp build/obj-x86/app.res
+	@mkdir -p build
+	$(CXX32) $(WIN_COMMON) src/winpe_persist_svc.cpp build/obj-x86/app.res -o $@ $(SVC_LIBS)
+
+src/embedded_persist_svc.h: build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
+	python3 -c 'd64=open("build/WinPEPersistSvc.exe","rb").read(); d32=open("build/WinPEPersistSvc32.exe","rb").read(); f=open("$@","w"); f.write("// Auto-generated x64 + x86 WinPEPersistSvc payloads\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"); f.write("static const size_t kEmbeddedPersistSvcSize = %d;\nstatic const uint8_t kEmbeddedPersistSvcData[] = {\n" % len(d64)); [f.write("    "+", ".join("0x%02X"%b for b in d64[i:i+16])+",\n") for i in range(0,len(d64),16)]; f.write("};\n"); f.write("static const size_t kEmbeddedPersistSvc32Size = %d;\nstatic const uint8_t kEmbeddedPersistSvc32Data[] = {\n" % len(d32)); [f.write("    "+", ".join("0x%02X"%b for b in d32[i:i+16])+",\n") for i in range(0,len(d32),16)]; f.write("};\n")'
 
 build/WinPE11DiskPatcher.exe: src/gui_main.cpp src/win32_patcher.cpp src/patcher_core.h src/wim_parser.h src/embedded_persist_svc.h build/obj-x64/app.res
 	@mkdir -p build
