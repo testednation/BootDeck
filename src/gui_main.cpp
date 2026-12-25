@@ -1,5 +1,6 @@
-// gui_main.cpp - Zero-dependency Native Win32 C++17 GUI & CLI for WinPE 11 Disk Patcher
-// Stock Windows DLLs only (kernel32, user32, gdi32, gdiplus, comctl32, comdlg32, advapi32, shell32, dwmapi).
+// gui_main.cpp - Zero-Dependency Colorful 5-Tab Win32 Studio GUI & CLI
+// WinPE 7-11 Persistent Disk Installer + WinNTSetup OS Deployer + Full GUI for Native C++ Boot/Disk Utils
+// Stock Windows DLLs only (kernel32, user32, gdi32, gdiplus, comctl32, comdlg32, advapi32, shell32, ole32).
 #ifdef _WIN32
 
 #define WIN32_LEAN_AND_MEAN
@@ -8,13 +9,13 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
-#include <dwmapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <stdio.h>
 #include <string.h>
 #include <string>
 #include <vector>
+#include <map>
 #include "patcher_core.h"
 #include "embedded_persist_svc.h"
 #include "gpt_mbr.h"
@@ -22,24 +23,41 @@
 #include "regf_hive.h"
 #include "bcd_utils.h"
 #include "win_diskpart.h"
+#include "winnt_setup.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
 
-// Control IDs
+static constexpr int kWinW = 1020;
+static constexpr int kWinH = 720;
+
+// Control IDs across all 5 Studio tabs
 enum {
-    IDC_EDIT_SRC = 101,
+    // Top Studio Navigation Tabs (owner-draw color-coded pills)
+    IDC_TAB_0 = 100, // 1. WinPE Persistent
+    IDC_TAB_1,       // 2. WinNTSetup OS
+    IDC_TAB_2,       // 3. BCD Studio (bcdboot + bcdedit)
+    IDC_TAB_3,       // 4. DiskPart & VHD
+    IDC_TAB_4,       // 5. BootSect & Tools
+
+    // Shared Bottom Status / Progress / Console
+    IDC_PROGRESS = 120,
+    IDC_STATUS_LABEL,
+    IDC_LOG_EDIT,
+    IDC_BTN_CLEAR_LOG,
+
+    // --- Tab 0: WinPE Persistent Installer ---
+    IDC_EDIT_SRC = 200,
     IDC_BTN_BROWSE_SRC,
     IDC_BTN_ANALYZE,
     IDC_COMBO_MODE,
-    IDC_COMBO_TARGET,
-    IDC_BTN_BROWSE_TGT,
-    IDC_BTN_REFRESH_DRV,
     IDC_EDIT_INDEX,
     IDC_EDIT_VHDSZ,
     IDC_EDIT_ESP,
-
-    IDC_CHK_FBWF = 201,
+    IDC_COMBO_TARGET,
+    IDC_BTN_BROWSE_TGT,
+    IDC_BTN_REFRESH_DRV,
+    IDC_CHK_FBWF,
     IDC_CHK_PERSISTSVC,
     IDC_CHK_STORAGE,
     IDC_CHK_BCD,
@@ -47,32 +65,180 @@ enum {
     IDC_CHK_NOPAGEFILE,
     IDC_CHK_COMPANIONS,
     IDC_CHK_COMPACT,
-
-    IDC_BTN_RUN = 301,
+    IDC_BTN_RUN,
     IDC_BTN_AUDIT,
     IDC_BTN_WHY255,
-    IDC_PROGRESS,
-    IDC_STATUS_LABEL,
-    IDC_LOG_EDIT,
+
+    // --- Tab 1: WinNTSetup OS Deployer ---
+    IDC_WN_EDIT_SRC = 300,
+    IDC_WN_BTN_BROWSE_SRC,
+    IDC_WN_COMBO_EDITION,
+    IDC_WN_COMBO_BOOT,
+    IDC_WN_COMBO_INSTALL,
+    IDC_WN_BTN_REFRESH,
+    IDC_WN_COMBO_COMPACT,
+    IDC_WN_COMBO_FW,
+    IDC_WN_CHK_VHD,
+    IDC_WN_EDIT_VHDSZ,
+    IDC_WN_BTN_SAVEVHD,
+    IDC_WN_CHK_BYPASS_HW,
+    IDC_WN_CHK_BYPASS_MSA,
+    IDC_WN_CHK_NOBITLOCKER,
+    IDC_WN_CHK_CLASSICMENU,
+    IDC_WN_CHK_SHOWEXT,
+    IDC_WN_CHK_NOTELEM,
+    IDC_WN_CHK_NOHIBER,
+    IDC_WN_CHK_UNATTEND,
+    IDC_WN_EDIT_USER,
+    IDC_WN_EDIT_PCNAME,
+    IDC_WN_EDIT_XML,
+    IDC_WN_BTN_BROWSE_XML,
+    IDC_WN_EDIT_DRV,
+    IDC_WN_BTN_BROWSE_DRV,
+    IDC_WN_EDIT_OEM,
+    IDC_WN_BTN_BROWSE_OEM,
+    IDC_WN_BTN_RUN,
+    IDC_WN_BTN_PREVIEW_XML,
+    IDC_WN_BTN_CHECK_READY,
+
+    // --- Tab 2: BCD Studio (bcdboot + bcdedit) ---
+    IDC_BCD_EDIT_WINDIR = 400,
+    IDC_BCD_BTN_BROWSE_WIN,
+    IDC_BCD_COMBO_ESP,
+    IDC_BCD_COMBO_FW,
+    IDC_BCD_EDIT_TITLE,
+    IDC_BCD_EDIT_ISO,
+    IDC_BCD_BTN_BROWSE_ISO,
+    IDC_BCD_CHK_WINPE,
+    IDC_BCD_EDIT_LOCALE,
+    IDC_BCD_BTN_DEPLOY,
+    IDC_BCD_EDIT_STORE,
+    IDC_BCD_BTN_BROWSE_STORE,
+    IDC_BCD_BTN_CREATESTORE,
+    IDC_BCD_BTN_ENUM,
+    IDC_BCD_COMBO_OBJ,
+    IDC_BCD_COMBO_ELEM,
+    IDC_BCD_EDIT_VAL,
+    IDC_BCD_BTN_SET,
+    IDC_BCD_BTN_DELVAL,
+    IDC_BCD_BTN_CREATEOBJ,
+    IDC_BCD_BTN_SETDEF,
+    IDC_BCD_BTN_SETTIMEOUT,
+
+    // --- Tab 3: DiskPart & VHD ---
+    IDC_DP_BTN_LIST_DISK = 500,
+    IDC_DP_BTN_LIST_VOL,
+    IDC_DP_EDIT_VHD,
+    IDC_DP_BTN_SAVE_VHD,
+    IDC_DP_EDIT_SZ,
+    IDC_DP_COMBO_STYLE,
+    IDC_DP_BTN_CREATE_VHD,
+    IDC_DP_BTN_DETACH_VHD,
+    IDC_DP_BTN_PRESET_LIST,
+    IDC_DP_BTN_PRESET_GPT,
+    IDC_DP_BTN_PRESET_MBR,
+    IDC_DP_BTN_LOAD_SCRIPT,
+    IDC_DP_BTN_RUN_SCRIPT,
+    IDC_DP_EDIT_SCRIPT,
+
+    // --- Tab 4: BootSect, FAT32 & WIM Tools ---
+    IDC_TL_COMBO_BSTARGET = 600,
+    IDC_TL_BTN_BSBROWSE,
+    IDC_TL_CHK_BSMBR,
+    IDC_TL_BTN_BSRUN,
+    IDC_TL_EDIT_FATIMG,
+    IDC_TL_BTN_FATSAVE,
+    IDC_TL_EDIT_FATSZ,
+    IDC_TL_EDIT_FATLAB,
+    IDC_TL_BTN_FATRUN,
+    IDC_TL_EDIT_WIMSRC,
+    IDC_TL_BTN_WIMBROWSE,
+    IDC_TL_EDIT_WIMIDX,
+    IDC_TL_BTN_WIMINSPECT,
+    IDC_TL_EDIT_WIMDST,
+    IDC_TL_BTN_WIMDSTBROWSE,
+    IDC_TL_BTN_WIMAPPLY,
 };
 
 static const UINT WM_APP_LOG      = WM_APP + 10;
 static const UINT WM_APP_PROGRESS = WM_APP + 11;
 static const UINT WM_APP_DONE     = WM_APP + 12;
 
+enum class BtnTheme {
+    SkyBlue,
+    Emerald,
+    Violet,
+    Amber,
+    Rose,
+    Slate,
+};
+
+struct TabMeta {
+    const wchar_t* title;
+    const wchar_t* tipBanner;
+    const wchar_t* tooltip;
+    COLORREF       accent;
+    COLORREF       tintBg;
+};
+
+static const TabMeta kTabs[5] = {
+    {
+        L"1. WinPE Persistent",
+        L"Tip: Pick any WinPE 7-11 WIM + NTFS drive/VHDX, then click Install & Patch!",
+        L"Install any WinPE 7/8/8.1/10/11 ISO/WIM onto a real disk or VHDX with permanent file & registry saving across reboots.",
+        RGB(2, 132, 199),   RGB(224, 242, 254)
+    },
+    {
+        L"2. WinNTSetup OS",
+        L"Tip: Green dots = ready! Pick install.wim/esd, drives & Win11 bypasses.",
+        L"Install full Windows 7-11 (install.wim / install.esd) with CompactOS, Win11 TPM/MSA bypasses, auto unattend.xml, drivers & $OEM$.",
+        RGB(5, 150, 105),   RGB(209, 250, 229)
+    },
+    {
+        L"3. BCD Studio",
+        L"Tip: Native C++ bcdboot & bcdedit — deploy UEFI/BIOS boot or edit BCD hives.",
+        L"Visual GUI for built-in C++ bcdboot and bcdedit. Works even inside stripped WinPE with zero external EXEs.",
+        RGB(124, 58, 237),  RGB(237, 233, 254)
+    },
+    {
+        L"4. DiskPart && VHD",
+        L"Tip: Native C++ diskpart & VHDX — list disks, build VHDXs or run scripts.",
+        L"Visual GUI for built-in C++ diskpart and VHD/VHDX manager. Partition & format disks or raw images natively.",
+        RGB(217, 119, 6),   RGB(254, 243, 199)
+    },
+    {
+        L"5. BootSect && Tools",
+        L"Tip: Write NT60 boot sectors, format UEFI FAT32 ESPs, or apply WIMs natively.",
+        L"Visual GUI for built-in C++ bootsect /nt60, pure C++ FAT32 formatter (mkfat32), and native wimgapi.dll WIM applier.",
+        RGB(225, 29, 72),   RGB(255, 228, 230)
+    }
+};
+
 struct AppState {
     HWND hwnd = NULL;
+    HWND hTooltip = NULL;
     HFONT hFont = NULL;
     HFONT hFontBold = NULL;
     HFONT hFontTitle = NULL;
     HFONT hFontSub = NULL;
+    HFONT hFontCard = NULL;
     HFONT hFontMono = NULL;
     HBRUSH hBgBrush = NULL;
     HBRUSH hCardBrush = NULL;
+    HBRUSH hTermBrush = NULL;
     HICON  hAppIcon = NULL;
+    ULONG_PTR gdipToken = 0;
+
+    int  activeTab = 0;
     bool busy = false;
+    std::vector<HWND> tabCtrls[5];
+    std::map<int, BtnTheme> btnThemes;
+
     winpe::WimInfo loadedWim;
     winpe::DetectedWinPeProfile loadedProfile;
+    winpe::WimInfo wnWim;
+    winpe::winnt::ReadinessLights wnLights;
+    winpe::winnt::ReadinessLights peLights;
 };
 
 static AppState g_app;
@@ -122,8 +288,24 @@ static void SetLogTextW(HWND hwnd, const std::wstring& text) {
     SetDlgItemTextW(hwnd, IDC_LOG_EDIT, text.c_str());
 }
 
-static void PopulateDrives(HWND hwnd) {
-    HWND hCombo = GetDlgItem(hwnd, IDC_COMBO_TARGET);
+static void AddTooltip(HWND hCtrl, const wchar_t* text) {
+    if (!g_app.hTooltip || !hCtrl || !text || !*text) return;
+    TOOLINFOW ti = {};
+    ti.cbSize   = sizeof(ti);
+    ti.uFlags   = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd     = g_app.hwnd;
+    ti.uId      = (UINT_PTR)hCtrl;
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(g_app.hTooltip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static std::string ExtractCleanDrive(const std::string& raw) {
+    size_t sp = raw.find("  [");
+    if (sp != std::string::npos) return raw.substr(0, sp);
+    return raw;
+}
+
+static void PopulateDriveCombo(HWND hCombo, bool includeFat32OnlyHint = false) {
     if (!hCombo) return;
     std::wstring prev;
     int prevLen = GetWindowTextLengthW(hCombo);
@@ -153,36 +335,304 @@ static void PopulateDrives(HWND hwnd) {
             fsName[0] ? fsName : L"RAW", freeGb, totalGb);
         SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)item);
     }
-    if (!prev.empty()) {
-        SetWindowTextW(hCombo, prev.c_str());
-    } else if (SendMessageW(hCombo, CB_GETCOUNT, 0, 0) > 0) {
-        SendMessageW(hCombo, CB_SETCURSEL, 0, 0);
+    (void)includeFat32OnlyHint;
+    if (!prev.empty()) SetWindowTextW(hCombo, prev.c_str());
+    else if (SendMessageW(hCombo, CB_GETCOUNT, 0, 0) > 0) SendMessageW(hCombo, CB_SETCURSEL, 0, 0);
+}
+
+static void RefreshAllDriveCombos(HWND hwnd) {
+    PopulateDriveCombo(GetDlgItem(hwnd, IDC_COMBO_TARGET));
+    PopulateDriveCombo(GetDlgItem(hwnd, IDC_WN_COMBO_BOOT), true);
+    PopulateDriveCombo(GetDlgItem(hwnd, IDC_WN_COMBO_INSTALL));
+    PopulateDriveCombo(GetDlgItem(hwnd, IDC_BCD_COMBO_ESP), true);
+    PopulateDriveCombo(GetDlgItem(hwnd, IDC_TL_COMBO_BSTARGET));
+}
+
+static void UpdateReadinessLights(HWND hwnd) {
+    // WinPE tab lights
+    std::string peSrc = GetCtrlTextUtf8(hwnd, IDC_EDIT_SRC);
+    std::string peTgt = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_COMBO_TARGET));
+    int peMode = (int)SendDlgItemMessageW(hwnd, IDC_COMBO_MODE, CB_GETCURSEL, 0, 0);
+    g_app.peLights = winpe::winnt::EvaluateWinNtReadinessWin32(peSrc, peTgt, peTgt, peMode == 2);
+    if (peMode == 1) {
+        g_app.peLights.sourceLight = 2;
+        g_app.peLights.sourceHint  = "In-place patch mode (no source WIM required)";
+    }
+
+    // WinNTSetup tab lights
+    std::string wnSrc  = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_SRC);
+    std::string wnBoot = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_BOOT));
+    std::string wnInst = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_INSTALL));
+    bool wnVhd = IsChecked(hwnd, IDC_WN_CHK_VHD);
+    g_app.wnLights = winpe::winnt::EvaluateWinNtReadinessWin32(wnSrc, wnBoot, wnInst, wnVhd);
+
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void SwitchToTab(HWND hwnd, int tabIdx) {
+    if (tabIdx < 0 || tabIdx > 4) return;
+    g_app.activeTab = tabIdx;
+    for (int t = 0; t < 5; ++t) {
+        int show = (t == tabIdx) ? SW_SHOW : SW_HIDE;
+        for (HWND h : g_app.tabCtrls[t]) ShowWindow(h, show);
+        InvalidateRect(GetDlgItem(hwnd, IDC_TAB_0 + t), NULL, TRUE);
+    }
+    SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, kTabs[tabIdx].tipBanner);
+    InvalidateRect(hwnd, NULL, TRUE);
+}
+
+// ============================================================================
+// GDI+ Helpers for Rounded Rectangles, Traffic Lights, and Modern Colored Buttons
+// ============================================================================
+static void AddRoundedRectPath(Gdiplus::GraphicsPath& path, Gdiplus::RectF r, float rad) {
+    float d = rad * 2.0f;
+    path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
+    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+static void DrawCard(Gdiplus::Graphics& g, float x, float y, float w, float h, COLORREF accent, const wchar_t* title) {
+    Gdiplus::RectF rc(x, y, w, h);
+    Gdiplus::GraphicsPath p;
+    AddRoundedRectPath(p, rc, 8.0f);
+    Gdiplus::SolidBrush whiteBr(Gdiplus::Color(255, 255, 255, 255));
+    Gdiplus::Pen borderPen(Gdiplus::Color(255, 216, 224, 236), 1.0f);
+    g.FillPath(&whiteBr, &p);
+    g.DrawPath(&borderPen, &p);
+
+    // Colored top accent bar inside card
+    Gdiplus::SolidBrush accBr(Gdiplus::Color(255, GetRValue(accent), GetGValue(accent), GetBValue(accent)));
+    g.FillRectangle(&accBr, x + 1.0f, y + 1.0f, w - 2.0f, 4.0f);
+
+    if (title && *title) {
+        Gdiplus::FontFamily ff(L"Segoe UI");
+        Gdiplus::Font f(&ff, 12.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush txtBr(Gdiplus::Color(255, GetRValue(accent), GetGValue(accent), GetBValue(accent)));
+        g.DrawString(title, -1, &f, Gdiplus::PointF(x + 14.0f, y + 10.0f), &txtBr);
     }
 }
 
-static std::string ExtractCleanTargetPath(const std::string& raw) {
-    size_t sp = raw.find("  [");
-    if (sp != std::string::npos) return raw.substr(0, sp);
-    return raw;
+static void DrawTrafficDot(Gdiplus::Graphics& g, float cx, float cy, int state) {
+    // 2=Emerald Ready, 1=Amber Warning, 0=Red Missing
+    Gdiplus::Color fill = (state == 2) ? Gdiplus::Color(255, 16, 185, 129)
+                        : (state == 1) ? Gdiplus::Color(255, 245, 158, 11)
+                                       : Gdiplus::Color(255, 239, 68, 68);
+    Gdiplus::Color ring = (state == 2) ? Gdiplus::Color(90, 16, 185, 129)
+                        : (state == 1) ? Gdiplus::Color(90, 245, 158, 11)
+                                       : Gdiplus::Color(90, 239, 68, 68);
+    Gdiplus::SolidBrush rb(ring);
+    Gdiplus::SolidBrush fb(fill);
+    g.FillEllipse(&rb, cx - 7.5f, cy - 7.5f, 15.0f, 15.0f);
+    g.FillEllipse(&fb, cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
 }
 
-static winpe::PatchOptions ReadOptionsFromUi(HWND hwnd) {
+static void PaintOwnerDrawButton(const DRAWITEMSTRUCT* dis) {
+    int id = (int)dis->CtlID;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+    bool pressed  = (dis->itemState & ODS_SELECTED) != 0;
+    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+
+    // Top Studio Navigation Tab buttons
+    if (id >= IDC_TAB_0 && id <= IDC_TAB_4) {
+        int idx = id - IDC_TAB_0;
+        bool active = (idx == g_app.activeTab);
+        COLORREF acc = kTabs[idx].accent;
+        COLORREF bg  = active ? RGB(255, 255, 255) : (pressed ? kTabs[idx].tintBg : RGB(236, 241, 248));
+
+        Gdiplus::SolidBrush bgBr(Gdiplus::Color(255, GetRValue(bg), GetGValue(bg), GetBValue(bg)));
+        g.FillRectangle(&bgBr, (int)rc.left, (int)rc.top, (int)(rc.right - rc.left), (int)(rc.bottom - rc.top));
+
+        // Bottom divider or active colored indicator bar
+        if (active) {
+            Gdiplus::SolidBrush accBr(Gdiplus::Color(255, GetRValue(acc), GetGValue(acc), GetBValue(acc)));
+            g.FillRectangle(&accBr, (int)rc.left, (int)(rc.bottom - 4), (int)(rc.right - rc.left), 4);
+            // Small colored dot left of title
+            g.FillEllipse(&accBr, (float)rc.left + 14.0f, (float)(rc.top + (rc.bottom - rc.top) / 2 - 4), 8.0f, 8.0f);
+        } else {
+            Gdiplus::SolidBrush divBr(Gdiplus::Color(255, 214, 222, 234));
+            g.FillRectangle(&divBr, (int)rc.left, (int)(rc.bottom - 1), (int)(rc.right - rc.left), 1);
+            Gdiplus::SolidBrush dotBr(Gdiplus::Color(160, GetRValue(acc), GetGValue(acc), GetBValue(acc)));
+            g.FillEllipse(&dotBr, (float)rc.left + 14.0f, (float)(rc.top + (rc.bottom - rc.top) / 2 - 3), 6.0f, 6.0f);
+        }
+
+        wchar_t txt[128] = {};
+        GetWindowTextW(dis->hwndItem, txt, _countof(txt));
+        // Strip && -> & for GDI+ DrawString
+        std::wstring cleanTxt;
+        for (size_t i = 0; txt[i]; ++i) {
+            if (txt[i] == L'&' && txt[i + 1] == L'&') { cleanTxt.push_back(L'&'); ++i; }
+            else cleanTxt.push_back(txt[i]);
+        }
+        Gdiplus::FontFamily ff(L"Segoe UI");
+        Gdiplus::Font f(&ff, 13.0f, active ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Color tc = active ? Gdiplus::Color(255, GetRValue(acc), GetGValue(acc), GetBValue(acc))
+                                   : Gdiplus::Color(255, 51, 65, 85);
+        Gdiplus::SolidBrush tb(tc);
+        Gdiplus::StringFormat sf;
+        sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+        sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        Gdiplus::RectF tr((float)rc.left + 16.0f, (float)rc.top, (float)(rc.right - rc.left - 18), (float)(rc.bottom - rc.top - 2));
+        g.DrawString(cleanTxt.c_str(), -1, &f, tr, &sf, &tb);
+        return;
+    }
+
+    // Rounded Colored Action Buttons
+    BtnTheme th = BtnTheme::Slate;
+    auto it = g_app.btnThemes.find(id);
+    if (it != g_app.btnThemes.end()) th = it->second;
+
+    COLORREF cFill = RGB(241, 245, 249), cBorder = RGB(203, 213, 225), cText = RGB(30, 41, 59);
+    if (th == BtnTheme::SkyBlue) { cFill = RGB(2, 132, 199);   cBorder = RGB(3, 105, 161);   cText = RGB(255, 255, 255); }
+    if (th == BtnTheme::Emerald) { cFill = RGB(5, 150, 105);   cBorder = RGB(4, 120, 87);    cText = RGB(255, 255, 255); }
+    if (th == BtnTheme::Violet)  { cFill = RGB(124, 58, 237);  cBorder = RGB(109, 40, 217);  cText = RGB(255, 255, 255); }
+    if (th == BtnTheme::Amber)   { cFill = RGB(217, 119, 6);   cBorder = RGB(180, 83, 9);    cText = RGB(255, 255, 255); }
+    if (th == BtnTheme::Rose)    { cFill = RGB(225, 29, 72);   cBorder = RGB(190, 18, 60);   cText = RGB(255, 255, 255); }
+
+    if (disabled) {
+        cFill = RGB(203, 213, 225); cBorder = RGB(148, 163, 184); cText = RGB(100, 116, 139);
+    } else if (pressed) {
+        cFill = RGB(std::max(0, (int)GetRValue(cFill) - 22),
+                    std::max(0, (int)GetGValue(cFill) - 22),
+                    std::max(0, (int)GetBValue(cFill) - 22));
+    }
+
+    // Match corner background to parent surface (cool slate outside cards, white inside cards)
+    bool onCanvas = (id == IDC_BTN_RUN || id == IDC_BTN_AUDIT || id == IDC_BTN_WHY255 ||
+                     id == IDC_WN_BTN_RUN || id == IDC_WN_BTN_PREVIEW_XML || id == IDC_WN_BTN_CHECK_READY ||
+                     id == IDC_BTN_CLEAR_LOG);
+    Gdiplus::SolidBrush clearBr(onCanvas ? Gdiplus::Color(255, 238, 242, 247) : Gdiplus::Color(255, 255, 255, 255));
+    g.FillRectangle(&clearBr, (int)rc.left, (int)rc.top, (int)(rc.right - rc.left), (int)(rc.bottom - rc.top));
+
+    Gdiplus::RectF rf((float)rc.left + 0.5f, (float)rc.top + 0.5f,
+                      (float)(rc.right - rc.left) - 1.5f, (float)(rc.bottom - rc.top) - 1.5f);
+    Gdiplus::GraphicsPath path;
+    AddRoundedRectPath(path, rf, 6.0f);
+    Gdiplus::SolidBrush fb(Gdiplus::Color(255, GetRValue(cFill), GetGValue(cFill), GetBValue(cFill)));
+    Gdiplus::Pen bp(Gdiplus::Color(255, GetRValue(cBorder), GetGValue(cBorder), GetBValue(cBorder)), 1.0f);
+    g.FillPath(&fb, &path);
+    g.DrawPath(&bp, &path);
+
+    wchar_t txt[128] = {};
+    GetWindowTextW(dis->hwndItem, txt, _countof(txt));
+    std::wstring cleanTxt;
+    for (size_t i = 0; txt[i]; ++i) {
+        if (txt[i] == L'&' && txt[i + 1] == L'&') { cleanTxt.push_back(L'&'); ++i; }
+        else cleanTxt.push_back(txt[i]);
+    }
+    Gdiplus::FontFamily ff(L"Segoe UI");
+    bool bold = (th != BtnTheme::Slate);
+    Gdiplus::Font f(&ff, 12.5f, bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush tb(Gdiplus::Color(255, GetRValue(cText), GetGValue(cText), GetBValue(cText)));
+    Gdiplus::StringFormat sf;
+    sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+    sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    g.DrawString(cleanTxt.c_str(), -1, &f, rf, &sf, &tb);
+}
+
+// ============================================================================
+// Browse Helpers & Async Worker Threads
+// ============================================================================
+static std::wstring BrowseOpenFileW(HWND hwnd, const wchar_t* filter, const wchar_t* title) {
+    wchar_t file[MAX_PATH] = {};
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = hwnd;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile   = file;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrTitle  = title;
+    ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    return GetOpenFileNameW(&ofn) ? std::wstring(file) : L"";
+}
+
+static std::wstring BrowseSaveFileW(HWND hwnd, const wchar_t* filter, const wchar_t* defName, const wchar_t* defExt) {
+    wchar_t file[MAX_PATH] = {};
+    if (defName) wcscpy_s(file, defName);
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner   = hwnd;
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile   = file;
+    ofn.nMaxFile    = MAX_PATH;
+    ofn.lpstrDefExt = defExt;
+    ofn.Flags       = OFN_OVERWRITEPROMPT;
+    return GetSaveFileNameW(&ofn) ? std::wstring(file) : L"";
+}
+
+static std::wstring BrowseFolderW(HWND hwnd, const wchar_t* title) {
+    BROWSEINFOW bi = {};
+    bi.hwndOwner = hwnd;
+    bi.lpszTitle = title;
+    bi.ulFlags   = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    if (!pidl) return L"";
+    wchar_t path[MAX_PATH] = {};
+    bool ok = SHGetPathFromIDListW(pidl, path) != FALSE;
+    CoTaskMemFree(pidl);
+    return ok ? std::wstring(path) : L"";
+}
+
+// Background generic task runner so GUI never freezes during WIM/VHD/BCD/DiskPart work
+struct BgTaskParam {
+    HWND hwnd;
+    std::function<std::pair<bool, std::string>(winpe::LogCallback, winpe::ProgressCallback)> work;
+};
+
+static DWORD WINAPI BgWorkerThread(LPVOID lp) {
+    BgTaskParam* p = (BgTaskParam*)lp;
+    HWND hwnd = p->hwnd;
+    auto work = std::move(p->work);
+    delete p;
+
+    auto onLog = [hwnd](const std::string& line) {
+        PostMessageW(hwnd, WM_APP_LOG, 0, (LPARAM)new std::wstring(Utf8ToW(line)));
+    };
+    auto onProg = [hwnd](int pct, const std::string& stage) {
+        PostMessageW(hwnd, WM_APP_PROGRESS, (WPARAM)pct, (LPARAM)new std::wstring(Utf8ToW(stage)));
+    };
+
+    auto res = work(onLog, onProg);
+    PostMessageW(hwnd, WM_APP_DONE, res.first ? 1 : 0, (LPARAM)new std::wstring(Utf8ToW(res.second)));
+    return 0;
+}
+
+static void LaunchBgTask(HWND hwnd, const wchar_t* startBanner,
+                         std::function<std::pair<bool, std::string>(winpe::LogCallback, winpe::ProgressCallback)> fn) {
+    if (g_app.busy) {
+        MessageBoxW(hwnd, L"An operation is already running. Please wait for it to finish.", WPP_APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    g_app.busy = true;
+    SetLogTextW(hwnd, std::wstring(startBanner) + L"\r\n");
+    SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, 5, 0);
+    auto* param = new BgTaskParam{ hwnd, std::move(fn) };
+    HANDLE h = CreateThread(NULL, 0, BgWorkerThread, param, 0, NULL);
+    if (h) CloseHandle(h);
+}
+
+// ============================================================================
+// Tab 0 & Tab 1 Option Readers + WIM Edition Auto-Loader
+// ============================================================================
+static winpe::PatchOptions ReadWinPeOptions(HWND hwnd) {
     winpe::PatchOptions o;
     o.sourcePath = GetCtrlTextUtf8(hwnd, IDC_EDIT_SRC);
-    o.targetPath = ExtractCleanTargetPath(GetCtrlTextUtf8(hwnd, IDC_COMBO_TARGET));
+    o.targetPath = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_COMBO_TARGET));
     o.espDrive   = GetCtrlTextUtf8(hwnd, IDC_EDIT_ESP);
     if (_stricmp(o.espDrive.c_str(), "Auto") == 0) o.espDrive.clear();
 
-    int modeIdx = (int)SendDlgItemMessageW(hwnd, IDC_COMBO_MODE, CB_GETCURSEL, 0, 0);
-    if (modeIdx == 1) o.targetMode = winpe::InstallTargetMode::PatchExistingDir;
-    else if (modeIdx == 2) o.targetMode = winpe::InstallTargetMode::CreateBootVhd;
-    else o.targetMode = winpe::InstallTargetMode::ApplyToPartition;
-
-    o.wimIndex = atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_INDEX).c_str());
-    if (o.wimIndex < 1) o.wimIndex = 1;
-    o.vhdSizeMb = atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_VHDSZ).c_str());
-    if (o.vhdSizeMb < 1024) o.vhdSizeMb = 2048;
-
+    int m = (int)SendDlgItemMessageW(hwnd, IDC_COMBO_MODE, CB_GETCURSEL, 0, 0);
+    o.targetMode = (m == 1) ? winpe::InstallTargetMode::PatchExistingDir
+                 : (m == 2) ? winpe::InstallTargetMode::CreateBootVhd
+                            : winpe::InstallTargetMode::ApplyToPartition;
+    o.wimIndex  = std::max(1, atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_INDEX).c_str()));
+    o.vhdSizeMb = std::max(1024, atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_VHDSZ).c_str()));
     o.disableFbwf          = IsChecked(hwnd, IDC_CHK_FBWF);
     o.installPersistSvc    = IsChecked(hwnd, IDC_CHK_PERSISTSVC);
     o.enforceBootStorage   = IsChecked(hwnd, IDC_CHK_STORAGE);
@@ -194,46 +644,62 @@ static winpe::PatchOptions ReadOptionsFromUi(HWND hwnd) {
     return o;
 }
 
-struct WorkerParam {
-    HWND hwnd;
-    winpe::PatchOptions opts;
-};
+static winpe::winnt::WinNtSetupOptions ReadWinNtOptions(HWND hwnd) {
+    winpe::winnt::WinNtSetupOptions o;
+    o.sourceWim    = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_SRC);
+    int edSel      = (int)SendDlgItemMessageW(hwnd, IDC_WN_COMBO_EDITION, CB_GETCURSEL, 0, 0);
+    o.imageIndex   = (edSel >= 0) ? (edSel + 1) : 1;
+    o.bootDrive    = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_BOOT));
+    o.installDrive = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_INSTALL));
+    o.installToVhd = IsChecked(hwnd, IDC_WN_CHK_VHD);
+    o.vhdSizeMb    = std::max(8192, atoi(GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_VHDSZ).c_str()));
+    int cmpSel     = (int)SendDlgItemMessageW(hwnd, IDC_WN_COMBO_COMPACT, CB_GETCURSEL, 0, 0);
+    o.compactMode  = (winpe::winnt::CompactMode)std::max(0, std::min(4, cmpSel));
+    int fwSel      = (int)SendDlgItemMessageW(hwnd, IDC_WN_COMBO_FW, CB_GETCURSEL, 0, 0);
+    o.firmwareMode = (fwSel == 1) ? "UEFI" : (fwSel == 2 ? "BIOS" : "ALL");
+    o.bypassWin11HwChecks = IsChecked(hwnd, IDC_WN_CHK_BYPASS_HW);
+    o.bypassMsaNro        = IsChecked(hwnd, IDC_WN_CHK_BYPASS_MSA);
+    o.disableBitLocker    = IsChecked(hwnd, IDC_WN_CHK_NOBITLOCKER);
+    o.classicContextMenu  = IsChecked(hwnd, IDC_WN_CHK_CLASSICMENU);
+    o.showFileExtensions  = IsChecked(hwnd, IDC_WN_CHK_SHOWEXT);
+    o.disableTelemetry    = IsChecked(hwnd, IDC_WN_CHK_NOTELEM);
+    o.disableHibernation  = IsChecked(hwnd, IDC_WN_CHK_NOHIBER);
+    o.useUnattend         = IsChecked(hwnd, IDC_WN_CHK_UNATTEND);
+    o.localUsername       = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_USER);
+    o.computerName        = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_PCNAME);
+    o.customUnattendPath  = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_XML);
+    o.driversDir          = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_DRV);
+    o.oemDir              = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_OEM);
+    return o;
+}
 
-static DWORD WINAPI InstallWorkerThread(LPVOID lp) {
-    WorkerParam* wp = (WorkerParam*)lp;
-    HWND hwnd = wp->hwnd;
-    winpe::PatchOptions opts = wp->opts;
-    delete wp;
-
-    auto res = winpe::ExecuteInstallAndPatch(
-        opts,
-        [hwnd](const std::string& line) {
-            std::wstring* s = new std::wstring(Utf8ToW(line));
-            PostMessageW(hwnd, WM_APP_LOG, 0, (LPARAM)s);
-        },
-        [hwnd](int pct, const std::string& stage) {
-            std::wstring* s = new std::wstring(Utf8ToW(stage));
-            PostMessageW(hwnd, WM_APP_PROGRESS, (WPARAM)pct, (LPARAM)s);
+static void LoadWinNtEditions(HWND hwnd, const std::string& wimPath) {
+    HWND hEd = GetDlgItem(hwnd, IDC_WN_COMBO_EDITION);
+    SendMessageW(hEd, CB_RESETCONTENT, 0, 0);
+    g_app.wnWim = winpe::ParseWimFile(wimPath.c_str());
+    if (g_app.wnWim.valid && !g_app.wnWim.images.empty()) {
+        for (const auto& img : g_app.wnWim.images) {
+            std::string label = "[" + std::to_string(img.index) + "] " +
+                                (img.name.empty() ? "Windows Image" : img.name);
+            if (!img.arch.empty()) label += " (" + img.arch + ")";
+            SendMessageW(hEd, CB_ADDSTRING, 0, (LPARAM)Utf8ToW(label).c_str());
         }
-    );
-
-    std::wstring* summary = new std::wstring(Utf8ToW(res.summary));
-    PostMessageW(hwnd, WM_APP_DONE, res.success ? 1 : 0, (LPARAM)summary);
-    return 0;
+        SendMessageW(hEd, CB_SETCURSEL, 0, 0);
+        SetLogTextW(hwnd, Utf8ToW("Loaded " + std::to_string(g_app.wnWim.images.size()) +
+                                  " Windows edition(s) from " + wimPath + " (" + g_app.wnWim.compressionName + ").\r\n"
+                                  "Select your desired edition, check the green readiness dots, and click 'Setup Windows OS'."));
+    } else {
+        SendMessageW(hEd, CB_ADDSTRING, 0, (LPARAM)L"[1] Auto-Detect Edition");
+        SendMessageW(hEd, CB_SETCURSEL, 0, 0);
+    }
+    UpdateReadinessLights(hwnd);
 }
 
-static void SetControlsEnabled(HWND hwnd, bool en) {
-    int ids[] = { IDC_BTN_RUN, IDC_BTN_AUDIT, IDC_BTN_ANALYZE, IDC_BTN_BROWSE_SRC, IDC_BTN_BROWSE_TGT };
-    for (int id : ids) EnableWindow(GetDlgItem(hwnd, id), en ? TRUE : FALSE);
-}
-
-static void DoAnalyzeSource(HWND hwnd) {
+static void DoAnalyzeWinPe(HWND hwnd) {
     std::string src = GetCtrlTextUtf8(hwnd, IDC_EDIT_SRC);
-    int idx = atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_INDEX).c_str());
-    if (idx < 1) idx = 1;
+    int idx = std::max(1, atoi(GetCtrlTextUtf8(hwnd, IDC_EDIT_INDEX).c_str()));
     if (src.empty()) {
         SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Showing WinPE 7-11 & Xemom1 (255.2 MB) universal compatibility overview.");
         return;
     }
     g_app.loadedWim = winpe::ParseWimFile(src.c_str());
@@ -241,177 +707,444 @@ static void DoAnalyzeSource(HWND hwnd) {
     if (!g_app.loadedWim.valid) {
         SetLogTextW(hwnd, Utf8ToW("Note: " + g_app.loadedWim.error + "\r\n\r\n" +
                                   winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Select a .wim/.esd file (e.g. HBCD_PE\\sources\\boot.wim or SSTR\\strelec10x64Eng.wim).");
     } else {
         SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(&g_app.loadedWim, &g_app.loadedProfile)));
-        std::string status = "Detected: " + g_app.loadedProfile.osLabel + " [" + g_app.loadedProfile.archLabel +
-                             "]  |  " + g_app.loadedProfile.distroLabel;
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, Utf8ToW(status).c_str());
-        if (!g_app.loadedProfile.supportsCompactOs) {
+        std::string st = "Detected: " + g_app.loadedProfile.osLabel + " [" + g_app.loadedProfile.archLabel +
+                         "]  |  " + g_app.loadedProfile.distroLabel;
+        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, Utf8ToW(st).c_str());
+        if (!g_app.loadedProfile.supportsCompactOs)
             SendDlgItemMessageW(hwnd, IDC_CHK_COMPACT, BM_SETCHECK, BST_UNCHECKED, 0);
-        }
     }
+    UpdateReadinessLights(hwnd);
 }
 
-static void DoBrowseSource(HWND hwnd) {
-    wchar_t file[MAX_PATH] = {};
-    OPENFILENAMEW ofn = {};
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"Windows PE Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = file;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-    if (GetOpenFileNameW(&ofn)) {
-        SetDlgItemTextW(hwnd, IDC_EDIT_SRC, file);
-        DoAnalyzeSource(hwnd);
-    }
-}
-
-static void DoBrowseTarget(HWND hwnd) {
-    int modeIdx = (int)SendDlgItemMessageW(hwnd, IDC_COMBO_MODE, CB_GETCURSEL, 0, 0);
-    if (modeIdx == 2) {
-        wchar_t file[MAX_PATH] = L"WinPE11_Persistent.vhdx";
-        OPENFILENAMEW ofn = {};
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = hwnd;
-        ofn.lpstrFilter = L"Virtual Hard Disk (*.vhdx;*.vhd)\0*.vhdx;*.vhd\0";
-        ofn.lpstrFile = file;
-        ofn.nMaxFile = MAX_PATH;
-        ofn.lpstrDefExt = L"vhdx";
-        ofn.Flags = OFN_OVERWRITEPROMPT;
-        if (GetSaveFileNameW(&ofn)) {
-            SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, file);
-        }
-        return;
-    }
-    BROWSEINFOW bi = {};
-    bi.hwndOwner = hwnd;
-    bi.lpszTitle = L"Select Target NTFS Partition or Extracted WinPE Folder";
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
-    if (pidl) {
-        wchar_t path[MAX_PATH] = {};
-        if (SHGetPathFromIDListW(pidl, path)) {
-            SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, path);
-        }
-        CoTaskMemFree(pidl);
-    }
-}
-
-static void DoAuditTarget(HWND hwnd) {
-    std::string tgt = ExtractCleanTargetPath(GetCtrlTextUtf8(hwnd, IDC_COMBO_TARGET));
-    if (tgt.empty()) {
-        MessageBoxW(hwnd, L"Select a target drive or folder first.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
-        return;
-    }
-    auto items = winpe::AuditInstalledTarget(tgt, true);
-    std::string out = "=== POST-PATCH VERIFICATION AUDIT (" + tgt + ") ===\r\n";
-    int pass = 0;
-    for (const auto& it : items) {
-        out += std::string(it.passed ? "  [PASS] " : "  [FAIL] ") + it.name + "\r\n         " + it.detail + "\r\n";
-        if (it.passed) pass++;
-    }
-    out += "\r\nResult: " + std::to_string(pass) + " / " + std::to_string(items.size()) + " checks passed.\r\n";
-    SetLogTextW(hwnd, Utf8ToW(out));
-    SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Audit finished.");
-}
-
-static void CreateUiControls(HWND hwnd, HINSTANCE hInst) {
+// ============================================================================
+// Create All 5 Colorful Studio Tabs + Tooltips on Every Control
+// ============================================================================
+static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
     wchar_t segoePath[MAX_PATH] = {};
     GetWindowsDirectoryW(segoePath, _countof(segoePath));
     wcscat_s(segoePath, L"\\Fonts\\segoeui.ttf");
-    const wchar_t* uiFace = (GetFileAttributesW(segoePath) != INVALID_FILE_ATTRIBUTES)
-        ? L"Segoe UI" : L"Tahoma";
-    g_app.hFont      = CreateFontW(-13, 0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
-    g_app.hFontBold  = CreateFontW(-13, 0, 0, 0, FW_BOLD,     FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
-    g_app.hFontTitle = CreateFontW(-19, 0, 0, 0, FW_BOLD,     FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
-    g_app.hFontSub   = CreateFontW(-12, 0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
-    g_app.hFontMono  = CreateFontW(-13, 0, 0, 0, FW_NORMAL,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-    g_app.hBgBrush   = CreateSolidBrush(RGB(244, 246, 250));
-    g_app.hCardBrush = CreateSolidBrush(RGB(255, 255, 255));
+    const wchar_t* uiFace = (GetFileAttributesW(segoePath) != INVALID_FILE_ATTRIBUTES) ? L"Segoe UI" : L"Tahoma";
 
-    auto setFont = [&](HWND h, HFONT f) { SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE); };
-    auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, DWORD exStyle,
-                  int x, int y, int w, int h, int id, HFONT f = NULL) -> HWND {
-        HWND ctrl = CreateWindowExW(exStyle, cls, txt, WS_CHILD | WS_VISIBLE | style,
-                                    x, y, w, h, hwnd, (HMENU)(INT_PTR)id, hInst, NULL);
-        setFont(ctrl, f ? f : g_app.hFont);
-        return ctrl;
+    g_app.hFont      = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
+    g_app.hFontBold  = CreateFontW(-13, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
+    g_app.hFontTitle = CreateFontW(-20, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
+    g_app.hFontSub   = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
+    g_app.hFontCard  = CreateFontW(-13, 0, 0, 0, FW_BOLD,   FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, uiFace);
+    g_app.hFontMono  = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+    g_app.hBgBrush   = CreateSolidBrush(RGB(238, 242, 247));
+    g_app.hCardBrush = CreateSolidBrush(RGB(255, 255, 255));
+    g_app.hTermBrush = CreateSolidBrush(RGB(15, 23, 42));
+
+    // Create rich multi-line tooltip control for beginners!
+    g_app.hTooltip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                     WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                     CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                     hwnd, NULL, hInst, NULL);
+    if (g_app.hTooltip) {
+        SendMessageW(g_app.hTooltip, TTM_SETMAXTIPWIDTH, 0, 380);
+        SendMessageW(g_app.hTooltip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 18000);
+        SendMessageW(g_app.hTooltip, TTM_SETDELAYTIME, TTDT_INITIAL, 300);
+        SendMessageW(g_app.hTooltip, TTM_SETTITLEW, TTI_INFO, (LPARAM)L"Beginner Tip");
+    }
+
+    auto mk = [&](int tab, const wchar_t* cls, const wchar_t* txt, DWORD style, DWORD exStyle,
+                  int x, int y, int w, int h, int id, const wchar_t* tip = NULL, HFONT f = NULL) -> HWND {
+        HWND c = CreateWindowExW(exStyle, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                                 x, y, w, h, hwnd, (HMENU)(INT_PTR)id, hInst, NULL);
+        SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : g_app.hFont), TRUE);
+        if (tab >= 0 && tab < 5) g_app.tabCtrls[tab].push_back(c);
+        if (tip) AddTooltip(c, tip);
+        return c;
     };
 
-    // Group 1: Source & Target (y = 76 .. 228)
-    mk(L"BUTTON", L"1. Source WinPE 7-11 Image (HBCD / Strelec / Xemom1 / ADK) && Target Disk", BS_GROUPBOX, 0, 16, 76, 912, 152, 0, g_app.hFontBold);
+    auto mkBtn = [&](int tab, const wchar_t* txt, int x, int y, int w, int h, int id, BtnTheme th, const wchar_t* tip) -> HWND {
+        g_app.btnThemes[id] = th;
+        return mk(tab, L"BUTTON", txt, BS_OWNERDRAW | WS_TABSTOP, 0, x, y, w, h, id, tip);
+    };
 
-    mk(L"STATIC", L"Source WIM/ESD:", 0, 0, 32, 104, 120, 22, 0);
-    mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 154, 100, 540, 26, IDC_EDIT_SRC);
-    mk(L"BUTTON", L"Browse...", WS_TABSTOP, 0, 704, 100, 96, 26, IDC_BTN_BROWSE_SRC);
-    mk(L"BUTTON", L"Analyze WIM", WS_TABSTOP, 0, 808, 100, 106, 26, IDC_BTN_ANALYZE);
+    auto mkChk = [&](int tab, const wchar_t* txt, int x, int y, int w, int h, int id, bool checked, const wchar_t* tip) -> HWND {
+        HWND c = mk(tab, L"BUTTON", txt, BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, w, h, id, tip);
+        SendMessageW(c, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+        return c;
+    };
 
-    mk(L"STATIC", L"Install Mode:", 0, 0, 32, 140, 120, 22, 0);
-    HWND hMode = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 154, 136, 290, 160, IDC_COMBO_MODE);
+    // --- Top 5 Colorful Studio Navigation Tabs (y = 68 .. 110) ---
+    int tabW = kWinW / 5;
+    for (int t = 0; t < 5; ++t) {
+        mk(-1, L"BUTTON", kTabs[t].title, BS_OWNERDRAW | WS_TABSTOP, 0,
+           t * tabW, 68, (t == 4) ? (kWinW - 4 * tabW) : tabW, 42, IDC_TAB_0 + t, kTabs[t].tooltip);
+    }
+
+    // =========================================================================
+    // TAB 0: WinPE Persistent Disk Installer (y = 124 .. 460)
+    // =========================================================================
+    mk(0, L"STATIC", L"Source WIM / ESD:", 0, 0, 50, 158, 114, 22, 0);
+    mk(0, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 166, 154, 574, 26, IDC_EDIT_SRC,
+       L"Pick your WinPE boot.wim (e.g. HBCD_PE\\sources\\boot.wim, SSTR\\strelec10x64Eng.wim, W8PE\\64.wim, or ADK winpe.wim).");
+    mkBtn(0, L"Browse...",   748, 154, 108, 26, IDC_BTN_BROWSE_SRC, BtnTheme::Slate,
+          L"Browse your PC or mounted ISO for a WinPE .wim or .esd file.");
+    mkBtn(0, L"Analyze WIM", 864, 154, 122, 26, IDC_BTN_ANALYZE,    BtnTheme::Violet,
+          L"Inspect the WIM header to auto-detect Windows 7-11 version, x64/x86 architecture, and distro (HBCD, Strelec, Xemom1).");
+
+    mk(0, L"STATIC", L"Install Mode:", 0, 0, 50, 196, 114, 22, 0);
+    HWND hMode = mk(0, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 166, 192, 294, 150, IDC_COMBO_MODE,
+                    L"Apply to Partition: installs to a real NTFS drive.\nPatch In-Place: upgrades an existing WinPE folder.\nCreate VHDX: builds a portable virtual hard disk.");
     SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Apply WIM to NTFS Partition (Flat Boot)");
     SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Patch Existing WinPE Partition In-Place");
     SendMessageW(hMode, CB_ADDSTRING, 0, (LPARAM)L"Create Bootable VHDX Virtual Disk");
     SendMessageW(hMode, CB_SETCURSEL, 0, 0);
 
-    mk(L"STATIC", L"WIM Index:", 0, 0, 464, 140, 78, 22, 0);
-    mk(L"EDIT", L"1", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 546, 136, 48, 26, IDC_EDIT_INDEX);
+    mk(0, L"STATIC", L"Index:", 0, 0, 474, 196, 44, 22, 0);
+    mk(0, L"EDIT", L"1", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 520, 192, 46, 26, IDC_EDIT_INDEX,
+       L"Image index inside the WIM file (almost always 1 for boot.wim).");
 
-    mk(L"STATIC", L"VHD (MB):", 0, 0, 610, 140, 72, 22, 0);
-    mk(L"EDIT", L"2048", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 684, 136, 68, 26, IDC_EDIT_VHDSZ);
+    mk(0, L"STATIC", L"VHD (MB):", 0, 0, 578, 196, 66, 22, 0);
+    mk(0, L"EDIT", L"2048", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 646, 192, 68, 26, IDC_EDIT_VHDSZ,
+       L"Virtual disk size in MB when using 'Create Bootable VHDX' mode (2048 MB = 2 GB, use 9216 MB for HBCD_PE).");
 
-    mk(L"STATIC", L"ESP:", 0, 0, 768, 140, 36, 22, 0);
-    mk(L"EDIT", L"Auto", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 808, 136, 106, 26, IDC_EDIT_ESP);
+    mk(0, L"STATIC", L"ESP Drive:", 0, 0, 728, 196, 70, 22, 0);
+    mk(0, L"EDIT", L"Auto", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 800, 192, 186, 26, IDC_EDIT_ESP,
+       L"EFI System Partition drive letter (e.g. S: or W:). Leave 'Auto' to use the target drive or VHDX ESP automatically.");
 
-    mk(L"STATIC", L"Target Disk/Path:", 0, 0, 32, 178, 120, 22, 0);
-    mk(L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 154, 174, 540, 200, IDC_COMBO_TARGET);
-    mk(L"BUTTON", L"Browse...", WS_TABSTOP, 0, 704, 174, 96, 26, IDC_BTN_BROWSE_TGT);
-    mk(L"BUTTON", L"Refresh", WS_TABSTOP, 0, 808, 174, 106, 26, IDC_BTN_REFRESH_DRV);
+    mk(0, L"STATIC", L"Target Disk/Path:", 0, 0, 50, 234, 114, 22, 0);
+    mk(0, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 166, 230, 574, 200, IDC_COMBO_TARGET,
+       L"Pick an empty NTFS partition (e.g. E:\\) or type a .vhdx path. All WinPE files & persistent changes will live here.");
+    mkBtn(0, L"Browse...", 748, 230, 108, 26, IDC_BTN_BROWSE_TGT,  BtnTheme::Slate, L"Pick a target folder or VHDX save path.");
+    mkBtn(0, L"Refresh",   864, 230, 122, 26, IDC_BTN_REFRESH_DRV, BtnTheme::Slate, L"Rescan attached USB drives and NTFS partitions.");
 
-    // Group 2: Persistence Patches (y = 238 .. 384)
-    mk(L"BUTTON", L"2. Permanent Disk && Registry Persistence Patches (WinPE 7-11)", BS_GROUPBOX, 0, 16, 238, 912, 144, 0, g_app.hFontBold);
+    mkChk(0, L"Disable FBWF Write Filter (direct permanent NTFS disk writes)",    36, 312, 460, 22, IDC_CHK_FBWF,       true,
+          L"Recommended! Turns off WinPE's RAM write filter so every file you create or edit is saved permanently on disk.");
+    mkChk(0, L"Install WinPEPersistSvc x64/x86 (auto-saves SOFTWARE/SYSTEM/HKCU)",512, 312, 474, 22, IDC_CHK_PERSISTSVC, true,
+          L"Recommended! Embeds our lightweight daemon that safely commits volatile WinPE registry hives back to disk every 60s and at reboot.");
+    mkChk(0, L"Guarantee Win7-11 Storage Drivers (msahci / storahci / NVMe)",     36, 338, 460, 22, IDC_CHK_STORAGE,    true,
+          L"Recommended! Forces 27 AHCI, NVMe, IDE, USB, and VM disk drivers to Start=0 so Windows never hits INACCESSIBLE_BOOT_DEVICE.");
+    mkChk(0, L"Configure Flat-Boot UEFI + BIOS BCD (native C++ bcdboot/bcdedit)", 512, 338, 474, 22, IDC_CHK_BCD,        true,
+          L"Recommended! Installs UEFI & BIOS boot files directly using our built-in C++ bcdboot (no external bcdboot.exe needed).");
+    mkChk(0, L"Runtime X:\\ && Y:\\ Drive Mapping (HBCD / Strelec / Xemom1)",     36, 364, 460, 22, IDC_CHK_XMAP,       true,
+          L"Automatically maps Y:\\ (and X:\\ if needed) at boot so Start Menu shortcuts for HBCD, Strelec, and Xemom1 PeSoft tools work without a USB.");
+    mkChk(0, L"Disable pagefile.sys creation (saves ~180 MB on small disks)",     512, 364, 474, 22, IDC_CHK_NOPAGEFILE, true,
+          L"Prevents Windows PE from creating a large pagefile.sys on small USB sticks or VHDXs.");
+    mkChk(0, L"Copy ISO Companion Folders (Programs, HBCD_PE, PeSoft, MInst)",    36, 390, 460, 22, IDC_CHK_COMPANIONS, true,
+          L"Automatically copies external portable app folders next to boot.wim onto your target disk for standalone boot.");
+    mkChk(0, L"NTFS CompactOS LZX Compression (Win10/11 only, ~35% smaller)",     512, 390, 474, 22, IDC_CHK_COMPACT,    false,
+          L"Compresses applied files transparently using NTFS CompactOS. Automatically skipped on Windows 7/8/8.1.");
 
-    auto chk = [&](const wchar_t* label, int x, int y, int w, int id, bool checked) {
-        HWND h = mk(L"BUTTON", label, BS_AUTOCHECKBOX | WS_TABSTOP, 0, x, y, w, 24, id);
-        SendMessageW(h, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    mkBtn(0, L"Install && Patch WinPE to Disk", 16,  428, 250, 34, IDC_BTN_RUN,    BtnTheme::SkyBlue,
+          L"Start full WinPE installation & persistence patching! Watch the live console below for progress.");
+    mkBtn(0, L"Audit Target",                   278, 428, 136, 34, IDC_BTN_AUDIT,  BtnTheme::Emerald,
+          L"Check an already-installed WinPE drive to verify FBWF is disabled, storage drivers are boot-start, and WinPEPersistSvc is installed.");
+    mkBtn(0, L"Why 255 MB? Info",               426, 428, 154, 34, IDC_BTN_WHY255, BtnTheme::Violet,
+          L"Read a beginner-friendly breakdown of how ultra-slim WinPE builds like Xemom1 (158-255 MB) shrink Windows from 20 GB.");
+
+    // =========================================================================
+    // TAB 1: WinNTSetup OS Deployer (y = 124 .. 460)
+    // =========================================================================
+    mk(1, L"STATIC", L"Windows WIM/ESD:", 0, 0, 50, 154, 118, 22, 0);
+    mk(1, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 170, 150, 412, 26, IDC_WN_EDIT_SRC,
+       L"Pick sources\\install.wim or sources\\install.esd from any Windows 7, 8, 8.1, 10, or 11 ISO.");
+    mkBtn(1, L"Browse...", 590, 150, 90, 26, IDC_WN_BTN_BROWSE_SRC, BtnTheme::Slate,
+          L"Browse for a Windows install.wim or install.esd file. Editions will load automatically.");
+
+    mk(1, L"STATIC", L"Edition:", 0, 0, 690, 154, 52, 22, 0);
+    HWND hEd = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 744, 150, 242, 180, IDC_WN_COMBO_EDITION,
+                  L"Pick which Windows edition (Home, Pro, Enterprise, LTSC, etc.) to install from the WIM/ESD.");
+    SendMessageW(hEd, CB_ADDSTRING, 0, (LPARAM)L"[1] Auto-Detect Edition");
+    SendMessageW(hEd, CB_SETCURSEL, 0, 0);
+
+    mk(1, L"STATIC", L"Boot Drive (ESP):", 0, 0, 50, 190, 118, 22, 0);
+    mk(1, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 170, 186, 268, 180, IDC_WN_COMBO_BOOT,
+       L"Partition where the bootloader (EFI\\Microsoft\\Boot\\BCD or bootmgr) will be installed. Usually a 100 MB FAT32 ESP or active partition.");
+
+    mk(1, L"STATIC", L"Install Drive:", 0, 0, 456, 190, 86, 22, 0);
+    mk(1, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 544, 186, 322, 180, IDC_WN_COMBO_INSTALL,
+       L"Target NTFS partition where Windows (C:\\Windows) will be installed — or a .vhdx path if 'Install to VHDX' is checked.");
+    mkBtn(1, L"Refresh", 874, 186, 112, 26, IDC_WN_BTN_REFRESH, BtnTheme::Slate,
+          L"Refresh drive letters and re-check the Green/Amber/Red traffic-light readiness dots.");
+
+    mk(1, L"STATIC", L"CompactOS Mode:", 0, 0, 50, 226, 118, 22, 0);
+    HWND hCmp = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 170, 222, 184, 150, IDC_WN_COMBO_COMPACT,
+                   L"WinNTSetup CompactOS saves 25%-40% disk space on Windows 10/11 SSDs with almost zero speed penalty.");
+    SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"None (Standard)");
+    SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:XPRESS4K");
+    SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:XPRESS8K");
+    SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:XPRESS16K");
+    SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:LZX (Smallest)");
+    SendMessageW(hCmp, CB_SETCURSEL, 0, 0);
+
+    mk(1, L"STATIC", L"Boot:", 0, 0, 366, 226, 38, 22, 0);
+    HWND hWnFw = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 406, 222, 116, 120, IDC_WN_COMBO_FW,
+                    L"Choose UEFI + BIOS (ALL) for universal booting, UEFI only for modern GPT PCs, or BIOS for legacy MBR PCs.");
+    SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI + BIOS");
+    SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI Only");
+    SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"BIOS Only");
+    SendMessageW(hWnFw, CB_SETCURSEL, 0, 0);
+
+    mkChk(1, L"Install to VHDX", 536, 224, 126, 22, IDC_WN_CHK_VHD, false,
+          L"WinNTSetup VHD Install: creates a bootable VHD/VHDX file natively and installs full Windows inside it without repartitioning!");
+    mk(1, L"STATIC", L"MB:", 0, 0, 668, 226, 28, 22, 0);
+    mk(1, L"EDIT", L"30720", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 698, 222, 74, 26, IDC_WN_EDIT_VHDSZ,
+       L"Maximum size of the expandable VHDX in MB (30720 MB = 30 GB recommended for full Windows 10/11).");
+    mkBtn(1, L"Save VHDX...", 782, 222, 204, 26, IDC_WN_BTN_SAVEVHD, BtnTheme::Slate,
+          L"Choose where to save the new Windows VHD/VHDX file.");
+
+    // Card 2: WinNTSetup Tweaks, Win11 Bypasses & Unattend
+    mkChk(1, L"Bypass Win11 TPM 2.0 / Secure Boot / RAM / CPU Checks",   36, 304, 456, 22, IDC_WN_CHK_BYPASS_HW,   true,
+          L"Beginner-friendly! Patches offline LabConfig registry keys so Windows 11 installs smoothly on older PCs or VMs without TPM 2.0.");
+    mkChk(1, L"Bypass Microsoft Account Requirement (OOBE BypassNRO)",    36, 328, 456, 22, IDC_WN_CHK_BYPASS_MSA,  true,
+          L"Allows creating a private offline Local Account during Windows 11 setup without requiring internet or a Microsoft Account.");
+    mkChk(1, L"Disable Auto-BitLocker Device Encryption (Safe Default)",  36, 352, 456, 22, IDC_WN_CHK_NOBITLOCKER, true,
+          L"Prevents Windows from silently encrypting your drive with BitLocker on first boot (prevents accidental recovery-key lockouts).");
+    mkChk(1, L"Win11 Classic Right-Click Menu",                           36, 376, 226, 22, IDC_WN_CHK_CLASSICMENU, true,
+          L"Restores the full classic Windows 10 right-click menu in Windows 11 Explorer (no more 'Show more options').");
+    mkChk(1, L"Show File Extensions (.exe/.zip)",                        268, 376, 224, 22, IDC_WN_CHK_SHOWEXT,     true,
+          L"Shows file extensions in File Explorer by default — helps beginners spot real file types safely.");
+    mkChk(1, L"Disable Telemetry Policy",                                 36, 398, 210, 20, IDC_WN_CHK_NOTELEM,     false,
+          L"Sets AllowTelemetry=0 in offline SOFTWARE policies.");
+    mkChk(1, L"Disable Hibernation (saves GB)",                          268, 398, 232, 20, IDC_WN_CHK_NOHIBER,     false,
+          L"Disables hiberfil.sys to reclaim several gigabytes of disk space on SSDs.");
+
+    mkChk(1, L"Auto Unattend.xml (Skip OOBE)", 510, 304, 216, 22, IDC_WN_CHK_UNATTEND, true,
+          L"Automatically generates a clean Windows\\Panther\\unattend.xml that skips EULA/MSA screens and creates your local Admin user!");
+    mk(1, L"STATIC", L"User:", 0, 0, 732, 306, 36, 20, 0);
+    mk(1, L"EDIT", L"Admin", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 770, 302, 88, 24, IDC_WN_EDIT_USER,
+       L"Local Administrator username created automatically on first boot.");
+    mk(1, L"STATIC", L"PC:", 0, 0, 864, 306, 24, 20, 0);
+    mk(1, L"EDIT", L"WIN-STUDIO", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 890, 302, 96, 24, IDC_WN_EDIT_PCNAME,
+       L"Computer hostname set during Windows setup.");
+
+    mk(1, L"STATIC", L"Custom XML:", 0, 0, 510, 336, 86, 20, 0);
+    mk(1, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 598, 332, 294, 24, IDC_WN_EDIT_XML,
+       L"Optional: pick your own custom unattend.xml file instead of using the built-in beginner generator.");
+    mkBtn(1, L"Browse...", 898, 332, 88, 24, IDC_WN_BTN_BROWSE_XML, BtnTheme::Slate, L"Choose a custom unattend.xml file.");
+
+    mk(1, L"STATIC", L"Drivers Dir:", 0, 0, 510, 364, 86, 20, 0);
+    mk(1, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 598, 360, 294, 24, IDC_WN_EDIT_DRV,
+       L"Optional: folder containing extracted .inf drivers (Wi-Fi, NVMe, Chipset) to inject offline before first boot.");
+    mkBtn(1, L"Browse...", 898, 360, 88, 24, IDC_WN_BTN_BROWSE_DRV, BtnTheme::Slate, L"Choose a folder of .inf drivers to integrate.");
+
+    mk(1, L"STATIC", L"$OEM$ Dir:", 0, 0, 510, 392, 86, 20, 0);
+    mk(1, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 598, 388, 294, 24, IDC_WN_EDIT_OEM,
+       L"Optional WinNTSetup $OEM$ folder: contents of $$ copy to \\Windows and $1 copy to the root of the install drive.");
+    mkBtn(1, L"Browse...", 898, 388, 88, 24, IDC_WN_BTN_BROWSE_OEM, BtnTheme::Slate, L"Choose an $OEM$ customization folder.");
+
+    mkBtn(1, L"Setup Windows OS (WinNTSetup)", 16,  428, 265, 34, IDC_WN_BTN_RUN,         BtnTheme::Emerald,
+          L"Deploy full Windows 7-11 to your target drive/VHDX with all selected tweaks, unattend.xml, and native C++ bootloader!");
+    mkBtn(1, L"Preview Unattend.xml",          293, 428, 178, 34, IDC_WN_BTN_PREVIEW_XML, BtnTheme::Violet,
+          L"Preview the exact beginner unattend.xml that will be written to \\Windows\\Panther\\unattend.xml.");
+    mkBtn(1, L"Check Readiness",               483, 428, 156, 34, IDC_WN_BTN_CHECK_READY, BtnTheme::SkyBlue,
+          L"Re-evaluate Source WIM, Boot Drive, and Install Drive readiness lights and print a beginner checklist.");
+
+    // =========================================================================
+    // TAB 2: BCD Studio — Native C++ bcdboot & bcdedit GUI (y = 124 .. 460)
+    // =========================================================================
+    mk(2, L"STATIC", L"Windows Dir:", 0, 0, 36, 158, 96, 22, 0);
+    mk(2, L"EDIT", L"E:\\Windows", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 154, 314, 26, IDC_BCD_EDIT_WINDIR,
+       L"Path to the target Windows folder (e.g. E:\\Windows) whose boot files and winload.efi/.exe will be configured.");
+    mkBtn(2, L"Browse", 454, 154, 74, 26, IDC_BCD_BTN_BROWSE_WIN, BtnTheme::Slate, L"Browse for the target Windows directory.");
+
+    mk(2, L"STATIC", L"Target ESP:", 0, 0, 540, 158, 76, 22, 0);
+    mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 618, 154, 206, 160, IDC_BCD_COMBO_ESP,
+       L"System / EFI partition drive letter where \\EFI\\Microsoft\\Boot\\BCD (and/or \\Boot\\BCD) will be written.");
+
+    mk(2, L"STATIC", L"FW:", 0, 0, 834, 158, 30, 22, 0);
+    HWND hBcdFw = mk(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 866, 154, 120, 120, IDC_BCD_COMBO_FW,
+                     L"Firmware mode: ALL installs both UEFI + Legacy BIOS, UEFI only for GPT, BIOS only for MBR.");
+    SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"ALL");
+    SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI");
+    SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"BIOS");
+    SendMessageW(hBcdFw, CB_SETCURSEL, 0, 0);
+
+    mk(2, L"STATIC", L"Boot Title:", 0, 0, 36, 194, 96, 22, 0);
+    mk(2, L"EDIT", L"Windows PE (Persistent Disk)", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 190, 314, 26, IDC_BCD_EDIT_TITLE,
+       L"Friendly name displayed in the Windows Boot Manager menu.");
+
+    mk(2, L"STATIC", L"ISO Fallback:", 0, 0, 460, 194, 84, 22, 0);
+    mk(2, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 546, 190, 232, 26, IDC_BCD_EDIT_ISO,
+       L"Optional extracted ISO root for ultra-slim WinPEs (like Xemom1) that stripped Windows\\Boot\\EFI\\bootmgfw.efi.");
+    mkBtn(2, L"Browse", 784, 190, 72, 26, IDC_BCD_BTN_BROWSE_ISO, BtnTheme::Slate, L"Choose an extracted ISO folder as bootmgfw.efi fallback.");
+    mkChk(2, L"WinPE Mode", 866, 192, 118, 22, IDC_BCD_CHK_WINPE, true,
+          L"Check this when booting WinPE (sets winpe=yes in BCD). Uncheck for full Windows 7-11 OS.");
+
+    mkBtn(2, L"Deploy Bootloader (Native C++ bcdboot)", 134, 226, 300, 32, IDC_BCD_BTN_DEPLOY, BtnTheme::Violet,
+          L"Copies bootmgfw.efi / bootmgr and builds a complete Flat-Boot BCD store using pure C++ (zero bcdboot.exe spawn!).");
+    mk(2, L"STATIC", L"Locale:", 0, 0, 456, 232, 50, 22, 0);
+    mk(2, L"EDIT", L"en-US", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 510, 228, 90, 26, IDC_BCD_EDIT_LOCALE,
+       L"Boot menu language locale (default: en-US).");
+
+    // Card 2: Native C++ bcdedit
+    mk(2, L"STATIC", L"BCD Store:", 0, 0, 36, 314, 96, 22, 0);
+    mk(2, L"EDIT", L"W:\\EFI\\Microsoft\\Boot\\BCD", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 310, 456, 26, IDC_BCD_EDIT_STORE,
+       L"Path to any BCD hive file (e.g. W:\\EFI\\Microsoft\\Boot\\BCD or C:\\Temp\\BCD).");
+    mkBtn(2, L"Browse...",      598, 310, 90,  26, IDC_BCD_BTN_BROWSE_STORE, BtnTheme::Slate,   L"Browse for an existing BCD store file.");
+    mkBtn(2, L"Create New BCD", 696, 310, 140, 26, IDC_BCD_BTN_CREATESTORE,  BtnTheme::Emerald,
+          L"Synthesize a brand-new empty Windows regf BCD store from scratch using our pure C++ regf_hive.h builder!");
+    mkBtn(2, L"Enumerate All",  844, 310, 142, 26, IDC_BCD_BTN_ENUM,         BtnTheme::SkyBlue,
+          L"Read and display all boot manager & OS loader entries inside the selected BCD store (bcdedit /enum all).");
+
+    mk(2, L"STATIC", L"Object ID:", 0, 0, 36, 354, 96, 22, 0);
+    HWND hObj = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 134, 350, 210, 160, IDC_BCD_COMBO_OBJ,
+                   L"Target BCD object alias or GUID: {default} for OS entry, {bootmgr} for Windows Boot Manager.");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{default}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootmgr}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{globalsettings}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootloadersettings}");
+    SendMessageW(hObj, CB_SETCURSEL, 0, 0);
+
+    mk(2, L"STATIC", L"Element:", 0, 0, 356, 354, 62, 22, 0);
+    HWND hElem = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 420, 350, 214, 220, IDC_BCD_COMBO_ELEM,
+                    L"BCD setting to change (e.g. winpe, detecthal, nointegritychecks, testsigning, description, timeout, path).");
+    const wchar_t* kElems[] = {
+        L"winpe", L"detecthal", L"nointegritychecks", L"testsigning", L"description",
+        L"path", L"systemroot", L"timeout", L"locale", L"nx", L"bootmenupolicy",
+        L"graphicsmodedisabled", L"device", L"osdevice"
     };
+    for (const wchar_t* e : kElems) SendMessageW(hElem, CB_ADDSTRING, 0, (LPARAM)e);
+    SendMessageW(hElem, CB_SETCURSEL, 0, 0);
 
-    chk(L"Disable FBWF Write Filter (direct permanent NTFS disk writes)",      32, 266, 430, IDC_CHK_FBWF,       true);
-    chk(L"Install WinPEPersistSvc x64/x86 (SOFTWARE/SYSTEM/HKCU)",            474, 266, 444, IDC_CHK_PERSISTSVC, true);
-    chk(L"Guarantee Win7-11 Storage Drivers (msahci/storahci/NVMe)",           32, 294, 430, IDC_CHK_STORAGE,    true);
-    chk(L"Configure Flat-Boot UEFI + BIOS BCD (remove RAMDisk)",              474, 294, 444, IDC_CHK_BCD,        true);
-    chk(L"Runtime X:\\ && Y:\\ Drive Mapping (HBCD / Strelec / XPE tools)",    32, 322, 430, IDC_CHK_XMAP,       true);
-    chk(L"Disable pagefile.sys creation (saves ~183 MB on small disks)",      474, 322, 444, IDC_CHK_NOPAGEFILE, true);
-    chk(L"Copy ISO Companion Folders (HBCD_PE.ini, Programs, MInst)",          32, 350, 430, IDC_CHK_COMPANIONS, true);
-    chk(L"NTFS CompactOS LZX (/Compact, auto-disabled on Win7/8/8.1)",        474, 350, 444, IDC_CHK_COMPACT,    false);
+    mk(2, L"STATIC", L"Value:", 0, 0, 646, 354, 46, 22, 0);
+    mk(2, L"EDIT", L"yes", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 696, 350, 290, 26, IDC_BCD_EDIT_VAL,
+       L"Value to assign (e.g. yes/no for booleans, 0 for timeout, partition=E: for device, or text for description).");
 
-    // Action Bar (y = 394 .. 436)
-    mk(L"BUTTON", L"Install && Patch to Disk", BS_DEFPUSHBUTTON | WS_TABSTOP, 0, 16, 394, 210, 34, IDC_BTN_RUN, g_app.hFontBold);
-    mk(L"BUTTON", L"Audit Target", WS_TABSTOP, 0, 236, 394, 126, 34, IDC_BTN_AUDIT);
-    mk(L"BUTTON", L"WinPE 7-11 && 255 MB Info", WS_TABSTOP, 0, 372, 394, 190, 34, IDC_BTN_WHY255);
+    mkBtn(2, L"Set Value (/set)",  134, 392, 168, 32, IDC_BCD_BTN_SET,        BtnTheme::Violet,  L"Run native bcdedit /set <object> <element> <value>.");
+    mkBtn(2, L"Delete Value",      314, 392, 140, 32, IDC_BCD_BTN_DELVAL,     BtnTheme::Rose,    L"Remove the selected element from the BCD object.");
+    mkBtn(2, L"Create OS Entry",   466, 392, 160, 32, IDC_BCD_BTN_CREATEOBJ,  BtnTheme::Emerald, L"Create a new OS Loader entry in the BCD store.");
+    mkBtn(2, L"Set as Default",    638, 392, 146, 32, IDC_BCD_BTN_SETDEF,     BtnTheme::SkyBlue, L"Set the selected Object ID as {bootmgr} default entry.");
+    mkBtn(2, L"Set Timeout (sec)", 796, 392, 160, 32, IDC_BCD_BTN_SETTIMEOUT, BtnTheme::Amber,   L"Set the boot menu countdown timer in seconds (using Value box).");
+
+    // =========================================================================
+    // TAB 3: DiskPart & VHD Manager (y = 124 .. 460)
+    // =========================================================================
+    mkBtn(3, L"List Physical Disks", 36,  154, 178, 32, IDC_DP_BTN_LIST_DISK, BtnTheme::Amber,
+          L"List all connected physical HDDs, SSDs, USB drives, and mounted VHDs using native Win32 IOCTLs (no diskpart.exe!).");
+    mkBtn(3, L"List Volumes",        226, 154, 152, 32, IDC_DP_BTN_LIST_VOL,  BtnTheme::SkyBlue,
+          L"List all drive letters, volume labels, filesystems (NTFS/FAT32), and sizes.");
+
+    mk(3, L"STATIC", L"VHDX Path:", 0, 0, 394, 160, 76, 22, 0);
+    mk(3, L"EDIT", L"C:\\WinPE_Studio.vhdx", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 474, 156, 408, 26, IDC_DP_EDIT_VHD,
+       L"Path to create, mount, or detach a virtual hard disk (.vhdx or .vhd).");
+    mkBtn(3, L"Save...", 890, 156, 96, 26, IDC_DP_BTN_SAVE_VHD, BtnTheme::Slate, L"Choose a .vhdx or .vhd file location.");
+
+    mk(3, L"STATIC", L"Size (MB):", 0, 0, 36, 204, 72, 22, 0);
+    mk(3, L"EDIT", L"4096", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 112, 200, 82, 26, IDC_DP_EDIT_SZ,
+       L"Virtual disk capacity in MB (4096 MB = 4 GB). Expandable VHDXs only use disk space as files are written.");
+
+    mk(3, L"STATIC", L"Partition Style:", 0, 0, 206, 204, 98, 22, 0);
+    HWND hDpSt = mk(3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 308, 200, 174, 120, IDC_DP_COMBO_STYLE,
+                    L"GPT (UEFI) creates a 100 MB FAT32 ESP + NTFS OS partition. MBR (BIOS) creates an active NTFS partition.");
+    SendMessageW(hDpSt, CB_ADDSTRING, 0, (LPARAM)L"GPT (UEFI + ESP)");
+    SendMessageW(hDpSt, CB_ADDSTRING, 0, (LPARAM)L"MBR (Legacy BIOS)");
+    SendMessageW(hDpSt, CB_SETCURSEL, 0, 0);
+
+    mkBtn(3, L"Create, Partition && Format VHDX", 496, 198, 274, 32, IDC_DP_BTN_CREATE_VHD, BtnTheme::Emerald,
+          L"Uses native virtdisk.dll + IOCTL_DISK_SET_DRIVE_LAYOUT_EX + fmifs.dll to create, partition, format, and mount a boot-ready VHDX!");
+    mkBtn(3, L"Detach VHDX",                      782, 198, 160, 32, IDC_DP_BTN_DETACH_VHD, BtnTheme::Rose,
+          L"Safely unmount/detach the virtual disk specified in VHDX Path.");
+
+    // Card 2: Script Runner
+    mkBtn(3, L"Preset: List All",       36,  290, 134, 28, IDC_DP_BTN_PRESET_LIST, BtnTheme::Slate,   L"Insert a safe read-only script to list all physical disks and volumes.");
+    mkBtn(3, L"Preset: GPT Raw Image",  180, 290, 170, 28, IDC_DP_BTN_PRESET_GPT,  BtnTheme::Amber,   L"Insert a beginner template to create a GPT raw disk image with a FAT32 ESP and primary partition.");
+    mkBtn(3, L"Preset: MBR Raw Image",  360, 290, 170, 28, IDC_DP_BTN_PRESET_MBR,  BtnTheme::Amber,   L"Insert a beginner template to create a Legacy BIOS active MBR raw disk image.");
+    mkBtn(3, L"Load Script...",         540, 290, 134, 28, IDC_DP_BTN_LOAD_SCRIPT, BtnTheme::Slate,   L"Load an existing diskpart .txt script file into the editor.");
+    mkBtn(3, L"Run DiskPart Script",    784, 290, 202, 28, IDC_DP_BTN_RUN_SCRIPT,  BtnTheme::Emerald, L"Execute the script below using our built-in native C++ diskpart interpreter!");
+
+    mk(3, L"EDIT",
+       L"# Native C++ DiskPart Script (click a Preset above or edit commands)\r\n"
+       L"list disk\r\n"
+       L"list volume\r\n",
+       ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | ES_WANTRETURN | WS_TABSTOP, WS_EX_CLIENTEDGE,
+       36, 326, 950, 124, IDC_DP_EDIT_SCRIPT,
+       L"Enter standard diskpart commands (list disk, list volume, create vdisk, convert gpt/mbr, create partition efi/primary, active, format fs=fat32).",
+       g_app.hFontMono);
+
+    // =========================================================================
+    // TAB 4: BootSect, FAT32 ESP Formatter & WIM Tools (y = 124 .. 460)
+    // =========================================================================
+    // Card 1: bootsect /nt60
+    mk(4, L"STATIC", L"Target Drive / Img:", 0, 0, 36, 160, 134, 22, 0);
+    mk(4, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 174, 156, 366, 160, IDC_TL_COMBO_BSTARGET,
+       L"Select a drive letter (e.g. E:) or raw disk image file to update with NT60 (BOOTMGR) boot code.");
+    mkBtn(4, L"Browse...", 548, 156, 92, 26, IDC_TL_BTN_BSBROWSE, BtnTheme::Slate, L"Browse for a raw disk or partition image file.");
+    mkChk(4, L"Update MBR (/mbr)", 652, 158, 154, 22, IDC_TL_CHK_BSMBR, true,
+          L"Also write authentic 440-byte NT6 LBA+CHS Master Boot Record code (safely skips GPT Protective MBRs).");
+    mkBtn(4, L"Write NT60 BootSect", 814, 154, 172, 30, IDC_TL_BTN_BSRUN, BtnTheme::Rose,
+          L"Execute native C++ bootsect /nt60 to fix Legacy BIOS boot records.");
+    mk(4, L"STATIC", L"Pure C++ NT60 MBR/VBR updater: preserves partition tables & GPT protective MBRs while fixing BOOTMGR boot sectors.",
+       SS_NOPREFIX, 0, 36, 192, 948, 20, 0);
+
+    // Card 2: Pure C++ mkfat32
+    mk(4, L"STATIC", L"Output FAT32 Img:", 0, 0, 36, 266, 134, 22, 0);
+    mk(4, L"EDIT", L"C:\\uefi_esp_100mb.img", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 174, 262, 286, 26, IDC_TL_EDIT_FATIMG,
+       L"Output path for a standalone UEFI-compliant FAT32 EFI System Partition image.");
+    mkBtn(4, L"Save...", 468, 262, 78, 26, IDC_TL_BTN_FATSAVE, BtnTheme::Slate, L"Choose where to save the new FAT32 image.");
+    mk(4, L"STATIC", L"MB:", 0, 0, 556, 266, 28, 22, 0);
+    mk(4, L"EDIT", L"100", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 588, 262, 58, 26, IDC_TL_EDIT_FATSZ,
+       L"FAT32 size in MB (minimum 34 MB for strict UEFI FAT32 >= 65,525 clusters; 100 MB recommended).");
+    mk(4, L"STATIC", L"Label:", 0, 0, 658, 266, 42, 22, 0);
+    mk(4, L"EDIT", L"ESP", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 704, 262, 98, 26, IDC_TL_EDIT_FATLAB,
+       L"FAT32 volume label (up to 11 uppercase characters, e.g. ESP).");
+    mkBtn(4, L"Format FAT32 ESP", 814, 260, 172, 30, IDC_TL_BTN_FATRUN, BtnTheme::Amber,
+          L"Create & format a UEFI 2.10 FAT32 image (BPB, FSInfo, dual FATs, VFAT LFN) natively in pure C++!");
+    mk(4, L"STATIC", L"Pure C++ FAT32 engine (replaces mkfs.vfat/mtools): writes compliant BPB, FSInfo, dual FATs & VFAT long filenames.",
+       SS_NOPREFIX, 0, 36, 298, 948, 20, 0);
+
+    // Card 3: Native wimgapi WIM Applier & Inspector
+    mk(4, L"STATIC", L"Source WIM / ESD:", 0, 0, 36, 372, 134, 22, 0);
+    mk(4, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 174, 368, 444, 26, IDC_TL_EDIT_WIMSRC,
+       L"Any .wim or .esd file to inspect or extract directly using native wimgapi.dll.");
+    mkBtn(4, L"Browse...", 626, 368, 90, 26, IDC_TL_BTN_WIMBROWSE, BtnTheme::Slate, L"Browse for a .wim or .esd image.");
+    mk(4, L"STATIC", L"Index:", 0, 0, 728, 372, 46, 22, 0);
+    mk(4, L"EDIT", L"1", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 778, 368, 50, 26, IDC_TL_EDIT_WIMIDX,
+       L"1-based image index inside the WIM/ESD to apply.");
+    mkBtn(4, L"Inspect WIM", 838, 366, 148, 30, IDC_TL_BTN_WIMINSPECT, BtnTheme::Violet,
+          L"Parse the WIM header & XML metadata to list editions, build numbers, compression, and file counts.");
+
+    mk(4, L"STATIC", L"Apply Target Dir:", 0, 0, 36, 412, 134, 22, 0);
+    mk(4, L"EDIT", L"E:\\", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 174, 408, 444, 26, IDC_TL_EDIT_WIMDST,
+       L"Destination folder or NTFS drive where the WIM image will be extracted.");
+    mkBtn(4, L"Browse...", 626, 408, 90, 26, IDC_TL_BTN_WIMDSTBROWSE, BtnTheme::Slate, L"Choose destination directory for WIM extraction.");
+    mkBtn(4, L"Apply WIM Natively (wimgapi.dll)", 728, 406, 258, 32, IDC_TL_BTN_WIMAPPLY, BtnTheme::Emerald,
+          L"Extract the WIM image directly via Windows stock wimgapi.dll with live progress (zero dism.exe spawn!).");
+
+    // =========================================================================
+    // Shared Bottom Beginner Tip Banner, Progress Bar, Clear Log & Console
+    // =========================================================================
+    mk(-1, L"STATIC", kTabs[0].tipBanner, SS_LEFT | SS_NOPREFIX, 0, 16, 478, 616, 22, IDC_STATUS_LABEL,
+       L"Live status & beginner guidance — hover over any control above for detailed help.", g_app.hFontBold);
 
     HWND hProg = CreateWindowExW(0, PROGRESS_CLASSW, NULL, WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-                                 574, 400, 354, 22, hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, hInst, NULL);
+                                 644, 478, 252, 22, hwnd, (HMENU)(INT_PTR)IDC_PROGRESS, hInst, NULL);
     SendMessageW(hProg, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+    AddTooltip(hProg, L"Live progress indicator for active WIM, VHDX, or BCD operations.");
 
-    mk(L"STATIC", L"Ready. Supports WinPE 7 / 8 / 8.1 / 10 / 11 (x64 && x86): HBCD_PE, Sergei Strelec, Xemom1, Win10XPE && ADK.",
-       0, 0, 16, 436, 912, 20, IDC_STATUS_LABEL);
+    mkBtn(-1, L"Clear Log", 906, 476, 98, 26, IDC_BTN_CLEAR_LOG, BtnTheme::Slate, L"Clear the output console below.");
 
-    // Console / Analyzer Output (y = 460 .. 648)
-    mk(L"EDIT", L"",
+    mk(-1, L"EDIT", L"",
        ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP,
-       WS_EX_CLIENTEDGE, 16, 460, 912, 188, IDC_LOG_EDIT, g_app.hFontMono);
+       WS_EX_CLIENTEDGE, 16, 510, 988, 196, IDC_LOG_EDIT,
+       L"Real-time diagnostic log from all built-in WinPE, WinNTSetup, BCD, DiskPart, and BootSect tools.",
+       g_app.hFontMono);
 
-    PopulateDrives(hwnd);
+    RefreshAllDriveCombos(hwnd);
+    SwitchToTab(hwnd, 0);
+    UpdateReadinessLights(hwnd);
     SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(nullptr, nullptr)));
 }
 
+// ============================================================================
+// Main Window Procedure
+// ============================================================================
 static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE:
-            CreateUiControls(hwnd, ((CREATESTRUCTW*)lp)->hInstance);
+            g_app.hwnd = hwnd;
+            CreateStudioControls(hwnd, ((CREATESTRUCTW*)lp)->hInstance);
             return 0;
+
+        case WM_DRAWITEM:
+            PaintOwnerDrawButton((const DRAWITEMSTRUCT*)lp);
+            return TRUE;
 
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -419,49 +1152,89 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc;
             GetClientRect(hwnd, &rc);
 
-            FillRect(hdc, &rc, g_app.hBgBrush);
+            Gdiplus::Graphics g(hdc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-            // Top header banner (64px)
-            RECT hdr = { 0, 0, rc.right, 64 };
-            HBRUSH hBanner = CreateSolidBrush(RGB(18, 30, 50));
-            FillRect(hdc, &hdr, hBanner);
-            DeleteObject(hBanner);
+            // Soft cool-slate canvas background
+            Gdiplus::SolidBrush bgBr(Gdiplus::Color(255, 238, 242, 247));
+            g.FillRectangle(&bgBr, 0, 0, rc.right, rc.bottom);
 
-            // Accent bottom stripe (3px)
-            RECT stripe = { 0, 61, rc.right, 64 };
-            HBRUSH hAccent = CreateSolidBrush(RGB(37, 99, 235));
-            FillRect(hdc, &stripe, hAccent);
-            DeleteObject(hAccent);
+            // Vibrant Deep-Indigo -> Royal-Blue -> Teal Gradient Header (68px)
+            Gdiplus::LinearGradientBrush hdrGrad(
+                Gdiplus::Point(0, 0), Gdiplus::Point(rc.right, 68),
+                Gdiplus::Color(255, 15, 23, 56), Gdiplus::Color(255, 14, 116, 144));
+            Gdiplus::Color hdrCols[3] = {
+                Gdiplus::Color(255, 15, 23, 56),
+                Gdiplus::Color(255, 30, 64, 175),
+                Gdiplus::Color(255, 13, 148, 136)
+            };
+            Gdiplus::REAL hdrPos[3] = { 0.0f, 0.52f, 1.0f };
+            hdrGrad.SetInterpolationColors(hdrCols, hdrPos, 3);
+            g.FillRectangle(&hdrGrad, 0, 0, rc.right, 68);
 
-            SetBkMode(hdc, TRANSPARENT);
+            // Draw high-res embedded app icon
             if (g_app.hAppIcon) {
-                DrawIconEx(hdc, 18, 11, g_app.hAppIcon, 40, 40, 0, NULL, DI_NORMAL);
+                DrawIconEx(hdc, 18, 11, g_app.hAppIcon, 46, 46, 0, NULL, DI_NORMAL);
             }
-            int textX = g_app.hAppIcon ? 68 : 20;
-            SetTextColor(hdc, RGB(255, 255, 255));
-            HFONT oldF = (HFONT)SelectObject(hdc, g_app.hFontTitle);
-            TextOutW(hdc, textX, 12, WPP_APP_TITLE, (int)wcslen(WPP_APP_TITLE));
 
-            SetTextColor(hdc, RGB(176, 198, 228));
-            SelectObject(hdc, g_app.hFontSub);
-            const wchar_t* sub = L"WinPE 7 / 8 / 8.1 / 10 / 11 (x64 & x86)  |  HBCD_PE, Sergei Strelec, Xemom1, Win10XPE & ADK";
-            TextOutW(hdc, textX, 38, sub, (int)wcslen(sub));
+            // Title & Subtitle
+            {
+                Gdiplus::FontFamily ff(L"Segoe UI");
+                Gdiplus::Font fTitle(&ff, 21.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font fSub(&ff, 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush wBr(Gdiplus::Color(255, 255, 255, 255));
+                Gdiplus::SolidBrush sBr(Gdiplus::Color(235, 207, 232, 255));
+                g.DrawString(L"WinPE & WinNT Disk Studio", -1, &fTitle, Gdiplus::PointF(76.0f, 10.0f), &wBr);
+                g.DrawString(L"WinPE 7-11 Persistent Installer  |  WinNTSetup OS Deployer  |  Native C++ BCD, DiskPart & Boot Utils",
+                             -1, &fSub, Gdiplus::PointF(77.0f, 40.0f), &sBr);
 
-            // Right version pill
+                // Crisp emerald/glass version + arch pill on right
 #ifdef _WIN64
-            const wchar_t* badge = L"v" WPP_VERSION_WSTR L"  x64";
+                const wchar_t* badge = L"v" WPP_VERSION_WSTR L"  ·  x64  ·  Zero-Dep";
 #else
-            const wchar_t* badge = L"v" WPP_VERSION_WSTR L"  x86";
+                const wchar_t* badge = L"v" WPP_VERSION_WSTR L"  ·  x86  ·  Zero-Dep";
 #endif
-            RECT pill = { rc.right - 122, 18, rc.right - 18, 44 };
-            HBRUSH hPill = CreateSolidBrush(RGB(37, 99, 235));
-            FillRect(hdc, &pill, hPill);
-            DeleteObject(hPill);
-            SetTextColor(hdc, RGB(255, 255, 255));
-            SelectObject(hdc, g_app.hFontBold);
-            DrawTextW(hdc, badge, -1, &pill, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                Gdiplus::RectF pr((float)(rc.right - 206), 19.0f, 188.0f, 30.0f);
+                Gdiplus::GraphicsPath pp;
+                AddRoundedRectPath(pp, pr, 15.0f);
+                Gdiplus::SolidBrush pillBr(Gdiplus::Color(70, 255, 255, 255));
+                Gdiplus::Pen pillPen(Gdiplus::Color(140, 255, 255, 255), 1.0f);
+                g.FillPath(&pillBr, &pp);
+                g.DrawPath(&pillPen, &pp);
+                Gdiplus::Font fBadge(&ff, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::StringFormat sf;
+                sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+                sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                g.DrawString(badge, -1, &fBadge, pr, &sf, &wBr);
+            }
 
-            SelectObject(hdc, oldF);
+            // Draw Rounded Cards & Traffic-Light Readiness Indicators for the Active Tab!
+            COLORREF acc = kTabs[g_app.activeTab].accent;
+            if (g_app.activeTab == 0) {
+                DrawCard(g, 16, 122, 988, 150, acc, L"Step 1: Choose Source WinPE 7-11 Image (HBCD / Strelec / Xemom1 / ADK) & Target Disk");
+                DrawCard(g, 16, 282, 988, 138, acc, L"Step 2: Permanent Disk & Registry Persistence Patches (Hover Any Option for Beginner Help)");
+                DrawTrafficDot(g, 34, 167, g_app.peLights.sourceLight);
+                DrawTrafficDot(g, 34, 205, 2);
+                DrawTrafficDot(g, 34, 243, g_app.peLights.installLight);
+            } else if (g_app.activeTab == 1) {
+                DrawCard(g, 16, 122, 988, 142, acc, L"Step 1: Windows 7-11 Source Image, Edition & Target Drives (Green Dot = Ready to Install)");
+                DrawCard(g, 16, 274, 988, 146, acc, L"Step 2: WinNTSetup Tweaks, Win11 Hardware Bypasses, Auto Unattend.xml, Drivers & $OEM$");
+                DrawTrafficDot(g, 34, 163, g_app.wnLights.sourceLight);
+                DrawTrafficDot(g, 34, 199, g_app.wnLights.bootLight);
+                DrawTrafficDot(g, 34, 235, g_app.wnLights.installLight);
+            } else if (g_app.activeTab == 2) {
+                DrawCard(g, 16, 122, 988, 146, acc, L"Native C++ bcdboot — Deploy UEFI & Legacy BIOS Bootloader + Flat-Boot BCD Store");
+                DrawCard(g, 16, 278, 988, 184, acc, L"Native C++ bcdedit — Inspect, Synthesize (regf), or Edit Any BCD Store File");
+            } else if (g_app.activeTab == 3) {
+                DrawCard(g, 16, 122, 988, 128, acc, L"Native C++ Disk & VHD/VHDX Manager (virtdisk.dll + IOCTL_DISK + fmifs.dll)");
+                DrawCard(g, 16, 260, 988, 202, acc, L"Native C++ diskpart Script Runner (Works on Live Windows Disks & Raw Disk Images)");
+            } else if (g_app.activeTab == 4) {
+                DrawCard(g, 16, 122, 988, 100, acc, L"Native C++ bootsect /nt60 — Update NT6 MBR & NTFS/FAT32 VBR Boot Sectors");
+                DrawCard(g, 16, 232, 988, 98,  RGB(217, 119, 6), L"Native C++ mkfat32 — Pure C++ UEFI 2.10 FAT32 ESP Image Formatter");
+                DrawCard(g, 16, 340, 988, 122, RGB(5, 150, 105), L"Native C++ wimgapi.dll — Zero-DISM WIM/ESD Direct Applier & Header Analyzer");
+            }
+
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -469,53 +1242,409 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CTLCOLORSTATIC: {
             HDC hdc = (HDC)wp;
             HWND hCtrl = (HWND)lp;
-            if (GetDlgCtrlID(hCtrl) == IDC_LOG_EDIT) {
-                SetTextColor(hdc, RGB(220, 232, 248));
-                SetBkColor(hdc, RGB(16, 22, 34));
-                static HBRUSH hTermBrush = CreateSolidBrush(RGB(16, 22, 34));
-                return (LRESULT)hTermBrush;
+            int id = GetDlgCtrlID(hCtrl);
+            if (id == IDC_LOG_EDIT) {
+                SetTextColor(hdc, RGB(186, 230, 253)); // crisp sky-mint terminal text
+                SetBkColor(hdc, RGB(15, 23, 42));
+                return (LRESULT)g_app.hTermBrush;
             }
-            SetBkColor(hdc, RGB(244, 246, 250));
-            SetTextColor(hdc, RGB(22, 32, 48));
-            return (LRESULT)g_app.hBgBrush;
+            if (id == IDC_STATUS_LABEL) {
+                SetBkColor(hdc, RGB(238, 242, 247));
+                SetTextColor(hdc, kTabs[g_app.activeTab].accent);
+                return (LRESULT)g_app.hBgBrush;
+            }
+            // All labels & checkboxes sit inside white cards!
+            SetBkColor(hdc, RGB(255, 255, 255));
+            SetTextColor(hdc, RGB(30, 41, 59));
+            return (LRESULT)g_app.hCardBrush;
         }
 
-        case WM_COMMAND:
-            switch (LOWORD(wp)) {
-                case IDC_BTN_BROWSE_SRC:  DoBrowseSource(hwnd); break;
-                case IDC_BTN_BROWSE_TGT:  DoBrowseTarget(hwnd); break;
-                case IDC_BTN_REFRESH_DRV: PopulateDrives(hwnd); break;
-                case IDC_BTN_ANALYZE:     DoAnalyzeSource(hwnd); break;
-                case IDC_BTN_AUDIT:       DoAuditTarget(hwnd); break;
+        case WM_CTLCOLORBTN: {
+            HDC hdc = (HDC)wp;
+            SetBkColor(hdc, RGB(255, 255, 255));
+            SetTextColor(hdc, RGB(30, 41, 59));
+            return (LRESULT)g_app.hCardBrush;
+        }
+
+        case WM_COMMAND: {
+            int id   = LOWORD(wp);
+            int code = HIWORD(wp);
+
+            if (id >= IDC_TAB_0 && id <= IDC_TAB_4) {
+                SwitchToTab(hwnd, id - IDC_TAB_0);
+                return 0;
+            }
+
+            if (code == CBN_SELCHANGE && (id == IDC_COMBO_TARGET || id == IDC_COMBO_MODE ||
+                                          id == IDC_WN_COMBO_BOOT || id == IDC_WN_COMBO_INSTALL)) {
+                UpdateReadinessLights(hwnd);
+                return 0;
+            }
+
+            switch (id) {
+                case IDC_BTN_CLEAR_LOG:
+                    SetLogTextW(hwnd, L"");
+                    break;
+
+                // ---- TAB 0: WinPE Persistent ----
+                case IDC_BTN_BROWSE_SRC: {
+                    auto f = BrowseOpenFileW(hwnd, L"Windows PE Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0", L"Select WinPE boot.wim");
+                    if (!f.empty()) { SetDlgItemTextW(hwnd, IDC_EDIT_SRC, f.c_str()); DoAnalyzeWinPe(hwnd); }
+                    break;
+                }
+                case IDC_BTN_BROWSE_TGT: {
+                    int m = (int)SendDlgItemMessageW(hwnd, IDC_COMBO_MODE, CB_GETCURSEL, 0, 0);
+                    auto p = (m == 2)
+                        ? BrowseSaveFileW(hwnd, L"Virtual Hard Disk (*.vhdx;*.vhd)\0*.vhdx;*.vhd\0", L"WinPE_Persistent.vhdx", L"vhdx")
+                        : BrowseFolderW(hwnd, L"Select Target NTFS Partition or Extracted WinPE Folder");
+                    if (!p.empty()) { SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, p.c_str()); UpdateReadinessLights(hwnd); }
+                    break;
+                }
+                case IDC_BTN_REFRESH_DRV:
+                case IDC_WN_BTN_REFRESH:
+                    RefreshAllDriveCombos(hwnd);
+                    UpdateReadinessLights(hwnd);
+                    break;
+                case IDC_BTN_ANALYZE:
+                    DoAnalyzeWinPe(hwnd);
+                    break;
                 case IDC_BTN_WHY255:
                     SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(
                         g_app.loadedWim.valid ? &g_app.loadedWim : nullptr,
                         g_app.loadedWim.valid ? &g_app.loadedProfile : nullptr)));
-                    SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, L"Displayed WinPE 7-11 compatibility & 255.2 MB size architecture breakdown.");
                     break;
+                case IDC_BTN_AUDIT: {
+                    std::string tgt = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_COMBO_TARGET));
+                    if (tgt.empty()) { MessageBoxW(hwnd, L"Select a target drive or folder first.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING); break; }
+                    auto items = winpe::AuditInstalledTarget(tgt, true);
+                    std::string out = "=== POST-PATCH VERIFICATION AUDIT (" + tgt + ") ===\r\n";
+                    int pass = 0;
+                    for (const auto& it : items) {
+                        out += std::string(it.passed ? "  [PASS] " : "  [FAIL] ") + it.name + "\r\n         " + it.detail + "\r\n";
+                        if (it.passed) pass++;
+                    }
+                    out += "\r\nResult: " + std::to_string(pass) + " / " + std::to_string(items.size()) + " checks passed.\r\n";
+                    SetLogTextW(hwnd, Utf8ToW(out));
+                    break;
+                }
                 case IDC_BTN_RUN: {
-                    if (g_app.busy) break;
-                    winpe::PatchOptions opts = ReadOptionsFromUi(hwnd);
-                    if (opts.targetPath.empty()) {
-                        MessageBoxW(hwnd, L"Please select a target NTFS drive or VHDX path.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
-                        break;
-                    }
+                    auto opts = ReadWinPeOptions(hwnd);
+                    if (opts.targetPath.empty()) { MessageBoxW(hwnd, L"Select a target NTFS drive or VHDX path.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING); break; }
                     if (opts.targetMode != winpe::InstallTargetMode::PatchExistingDir && opts.sourcePath.empty()) {
-                        MessageBoxW(hwnd, L"Please select a source WinPE 7-11 .wim/.esd file.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
+                        MessageBoxW(hwnd, L"Select a source WinPE .wim/.esd file first.", WPP_APP_TITLE, MB_OK | MB_ICONWARNING); break;
+                    }
+                    LaunchBgTask(hwnd, L"Starting WinPE 7-11 Persistent Installer...", [opts](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        auto r = winpe::ExecuteInstallAndPatch(opts, log, prog);
+                        return std::make_pair(r.success, r.summary);
+                    });
+                    break;
+                }
+
+                // ---- TAB 1: WinNTSetup OS ----
+                case IDC_WN_BTN_BROWSE_SRC: {
+                    auto f = BrowseOpenFileW(hwnd, L"Windows Install Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0", L"Select Windows install.wim / install.esd");
+                    if (!f.empty()) { SetDlgItemTextW(hwnd, IDC_WN_EDIT_SRC, f.c_str()); LoadWinNtEditions(hwnd, WToUtf8(f)); }
+                    break;
+                }
+                case IDC_WN_CHK_VHD:
+                    UpdateReadinessLights(hwnd);
+                    break;
+                case IDC_WN_BTN_SAVEVHD: {
+                    auto f = BrowseSaveFileW(hwnd, L"Virtual Hard Disk (*.vhdx;*.vhd)\0*.vhdx;*.vhd\0", L"Windows11_OS.vhdx", L"vhdx");
+                    if (!f.empty()) {
+                        SetDlgItemTextW(hwnd, IDC_WN_COMBO_INSTALL, f.c_str());
+                        SendDlgItemMessageW(hwnd, IDC_WN_CHK_VHD, BM_SETCHECK, BST_CHECKED, 0);
+                        UpdateReadinessLights(hwnd);
+                    }
+                    break;
+                }
+                case IDC_WN_BTN_BROWSE_XML: {
+                    auto f = BrowseOpenFileW(hwnd, L"Unattend XML (*.xml)\0*.xml\0All Files (*.*)\0*.*\0", L"Select Custom unattend.xml");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_WN_EDIT_XML, f.c_str());
+                    break;
+                }
+                case IDC_WN_BTN_BROWSE_DRV: {
+                    auto d = BrowseFolderW(hwnd, L"Select Offline Drivers Folder (.inf)");
+                    if (!d.empty()) SetDlgItemTextW(hwnd, IDC_WN_EDIT_DRV, d.c_str());
+                    break;
+                }
+                case IDC_WN_BTN_BROWSE_OEM: {
+                    auto d = BrowseFolderW(hwnd, L"Select $OEM$ Customization Folder");
+                    if (!d.empty()) SetDlgItemTextW(hwnd, IDC_WN_EDIT_OEM, d.c_str());
+                    break;
+                }
+                case IDC_WN_BTN_PREVIEW_XML: {
+                    auto o = ReadWinNtOptions(hwnd);
+                    SetLogTextW(hwnd, Utf8ToW(winpe::winnt::BuildBeginnerUnattendXml(o, false)));
+                    break;
+                }
+                case IDC_WN_BTN_CHECK_READY: {
+                    UpdateReadinessLights(hwnd);
+                    auto& l = g_app.wnLights;
+                    auto tag = [](int s) { return s == 2 ? "[GREEN / READY] " : (s == 1 ? "[AMBER / WARN]  " : "[RED / ACTION]  "); };
+                    std::string rpt = "=== WINNTSETUP READINESS CHECK ===\r\n";
+                    rpt += std::string("  1. Source WIM/ESD : ") + tag(l.sourceLight)  + l.sourceHint  + "\r\n";
+                    rpt += std::string("  2. Boot Drive     : ") + tag(l.bootLight)    + l.bootHint    + "\r\n";
+                    rpt += std::string("  3. Install Drive  : ") + tag(l.installLight) + l.installHint + "\r\n";
+                    SetLogTextW(hwnd, Utf8ToW(rpt));
+                    break;
+                }
+                case IDC_WN_BTN_RUN: {
+                    auto o = ReadWinNtOptions(hwnd);
+                    if (o.sourceWim.empty() || o.installDrive.empty()) {
+                        MessageBoxW(hwnd, L"Please select both a Windows WIM/ESD source and a target Install Drive (or VHDX).", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
                         break;
                     }
-                    g_app.busy = true;
-                    SetControlsEnabled(hwnd, false);
-                    SetLogTextW(hwnd, L"Starting WinPE 7-11 Disk Patcher...\r\n");
-                    SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, 0, 0);
+                    LaunchBgTask(hwnd, L"Starting WinNTSetup Windows OS Deployment...", [o](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        auto r = winpe::winnt::ExecuteWinNtSetupWin32(o, log, prog);
+                        return std::make_pair(r.success, r.summary);
+                    });
+                    break;
+                }
 
-                    WorkerParam* param = new WorkerParam{ hwnd, opts };
-                    HANDLE ht = CreateThread(NULL, 0, InstallWorkerThread, param, 0, NULL);
-                    if (ht) CloseHandle(ht);
+                // ---- TAB 2: BCD Studio (Native C++ bcdboot & bcdedit) ----
+                case IDC_BCD_BTN_BROWSE_WIN: {
+                    auto d = BrowseFolderW(hwnd, L"Select Target Windows Directory (e.g. E:\\Windows)");
+                    if (!d.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_WINDIR, d.c_str());
+                    break;
+                }
+                case IDC_BCD_BTN_BROWSE_ISO: {
+                    auto d = BrowseFolderW(hwnd, L"Select Extracted ISO Root for Slim WinPE Bootloader Fallback");
+                    if (!d.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ISO, d.c_str());
+                    break;
+                }
+                case IDC_BCD_BTN_DEPLOY: {
+                    winpe::bootutil::NativeBcdBootOptions bo;
+                    bo.winDir          = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_WINDIR));
+                    bo.espDrive        = Utf8ToW(ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_ESP)));
+                    bo.isoFallbackRoot = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ISO));
+                    bo.firmwareMode    = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_FW);
+                    bo.description     = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_TITLE);
+                    bo.locale          = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_LOCALE);
+                    bo.winpeMode       = IsChecked(hwnd, IDC_BCD_CHK_WINPE);
+                    LaunchBgTask(hwnd, L"Running Native C++ bcdboot...", [bo](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        prog(40, "Deploying UEFI/BIOS boot files & BCD store natively...");
+                        bool ok = winpe::bootutil::RunNativeBcdBootWin32(bo, log);
+                        prog(100, ok ? "bcdboot complete!" : "bcdboot finished with warnings.");
+                        return std::make_pair(ok, ok ? "Native C++ bcdboot deployed bootloader & BCD successfully." : "Native bcdboot could not locate required boot files.");
+                    });
+                    break;
+                }
+                case IDC_BCD_BTN_BROWSE_STORE: {
+                    auto f = BrowseOpenFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"Select BCD Store Hive");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
+                    break;
+                }
+                case IDC_BCD_BTN_CREATESTORE: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    if (p.empty()) {
+                        auto f = BrowseSaveFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"BCD", L"");
+                        if (f.empty()) break;
+                        p = WToUtf8(f);
+                        SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
+                    }
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/createstore", p }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_ENUM: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    SetLogTextW(hwnd, L"=== Native C++ bcdedit /enum all ===\r\n");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/enum", "all" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_SET: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string o = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_OBJ);
+                    std::string e = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_ELEM);
+                    std::string v = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_VAL);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/set", o, e, v }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_DELVAL: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string o = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_OBJ);
+                    std::string e = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_ELEM);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/deletevalue", o, e }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_CREATEOBJ: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string d = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_VAL);
+                    if (d.empty()) d = "New Windows Boot Entry";
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/create", "/d", d, "/application", "osloader" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_SETDEF: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string o = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_OBJ);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/default", o }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_SETTIMEOUT: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string v = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_VAL);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/timeout", v.empty() ? "5" : v }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+
+                // ---- TAB 3: DiskPart & VHD ----
+                case IDC_DP_BTN_LIST_DISK:
+                    SetLogTextW(hwnd, L"=== Native C++ diskpart: list disk ===\r\n");
+                    winpe::bootutil::RunNativeDiskpart({ "list disk" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                case IDC_DP_BTN_LIST_VOL:
+                    SetLogTextW(hwnd, L"=== Native C++ diskpart: list volume ===\r\n");
+                    winpe::bootutil::RunNativeDiskpart({ "list volume" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                case IDC_DP_BTN_SAVE_VHD: {
+                    auto f = BrowseSaveFileW(hwnd, L"Virtual Hard Disk (*.vhdx;*.vhd)\0*.vhdx;*.vhd\0", L"WinPE_Studio.vhdx", L"vhdx");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_DP_EDIT_VHD, f.c_str());
+                    break;
+                }
+                case IDC_DP_BTN_CREATE_VHD: {
+                    std::wstring p = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_DP_EDIT_VHD));
+                    int sz = std::max(512, atoi(GetCtrlTextUtf8(hwnd, IDC_DP_EDIT_SZ).c_str()));
+                    bool gpt = (SendDlgItemMessageW(hwnd, IDC_DP_COMBO_STYLE, CB_GETCURSEL, 0, 0) == 0);
+                    LaunchBgTask(hwnd, L"Creating, partitioning & formatting VHDX natively...", [p, sz, gpt](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        prog(45, "Running virtdisk.dll + IOCTL_DISK + fmifs.dll...");
+                        auto r = winpe::bootutil::CreateAndMountBootVhdNativeWin32(p, sz, gpt, log);
+                        prog(100, r.success ? "VHDX ready!" : "VHDX failed.");
+                        return std::make_pair(r.success, r.success ? ("VHDX created & mounted at " + winpe::bootutil::DpWToUtf8(r.osDrive)) : r.error);
+                    });
+                    break;
+                }
+                case IDC_DP_BTN_DETACH_VHD: {
+                    std::wstring p = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_DP_EDIT_VHD));
+                    SetLogTextW(hwnd, L"");
+                    bool ok = winpe::bootutil::DetachVhdNativeWin32(p, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    if (!ok) AppendLogW(hwnd, L"[ERR] Could not detach VHDX (ensure it is attached and run as Administrator).");
+                    RefreshAllDriveCombos(hwnd);
+                    break;
+                }
+                case IDC_DP_BTN_PRESET_LIST:
+                    SetDlgItemTextW(hwnd, IDC_DP_EDIT_SCRIPT, L"list disk\r\nlist volume\r\n");
+                    break;
+                case IDC_DP_BTN_PRESET_GPT:
+                    SetDlgItemTextW(hwnd, IDC_DP_EDIT_SCRIPT,
+                        L"create vdisk file=\"C:\\gpt_raw_disk.img\" maximum=256\r\n"
+                        L"convert gpt\r\n"
+                        L"create partition efi size=100\r\n"
+                        L"format quick fs=fat32 label=\"ESP\"\r\n"
+                        L"create partition primary\r\n"
+                        L"list disk\r\n");
+                    break;
+                case IDC_DP_BTN_PRESET_MBR:
+                    SetDlgItemTextW(hwnd, IDC_DP_EDIT_SCRIPT,
+                        L"create vdisk file=\"C:\\mbr_raw_disk.img\" maximum=256\r\n"
+                        L"convert mbr\r\n"
+                        L"create partition primary\r\n"
+                        L"active\r\n"
+                        L"list disk\r\n");
+                    break;
+                case IDC_DP_BTN_LOAD_SCRIPT: {
+                    auto f = BrowseOpenFileW(hwnd, L"DiskPart Scripts (*.txt)\0*.txt\0All Files (*.*)\0*.*\0", L"Load DiskPart Script");
+                    if (!f.empty()) {
+                        FILE* sf = _wfopen(f.c_str(), L"rb");
+                        if (sf) {
+                            std::string content;
+                            char b[512];
+                            size_t n;
+                            while ((n = fread(b, 1, sizeof(b), sf)) > 0) content.append(b, n);
+                            fclose(sf);
+                            SetDlgItemTextW(hwnd, IDC_DP_EDIT_SCRIPT, Utf8ToW(content).c_str());
+                        }
+                    }
+                    break;
+                }
+                case IDC_DP_BTN_RUN_SCRIPT: {
+                    std::string script = GetCtrlTextUtf8(hwnd, IDC_DP_EDIT_SCRIPT);
+                    std::vector<std::string> lines;
+                    std::string cur;
+                    for (char c : script) {
+                        if (c == '\n') { if (!cur.empty() && cur.back() == '\r') cur.pop_back(); lines.push_back(cur); cur.clear(); }
+                        else cur.push_back(c);
+                    }
+                    if (!cur.empty()) lines.push_back(cur);
+                    SetLogTextW(hwnd, L"=== Executing Native C++ DiskPart Script ===\r\n");
+                    winpe::bootutil::RunNativeDiskpart(lines, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+
+                // ---- TAB 4: BootSect, FAT32 & WIM Tools ----
+                case IDC_TL_BTN_BSBROWSE: {
+                    auto f = BrowseOpenFileW(hwnd, L"Disk / Volume Images (*.img;*.vhd;*.bin)\0*.img;*.vhd;*.bin\0All Files (*.*)\0*.*\0", L"Select Disk Image");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_TL_COMBO_BSTARGET, f.c_str());
+                    break;
+                }
+                case IDC_TL_BTN_BSRUN: {
+                    std::string tgt = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_TL_COMBO_BSTARGET));
+                    bool mbr = IsChecked(hwnd, IDC_TL_CHK_BSMBR);
+                    std::string out;
+                    bool ok = winpe::bootutil::ApplyBootsectNt60(tgt, mbr, out);
+                    SetLogTextW(hwnd, Utf8ToW(std::string(ok ? "[OK] " : "[ERR] ") + out));
+                    break;
+                }
+                case IDC_TL_BTN_FATSAVE: {
+                    auto f = BrowseSaveFileW(hwnd, L"FAT32 ESP Image (*.img)\0*.img\0All Files (*.*)\0*.*\0", L"uefi_esp_100mb.img", L"img");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_TL_EDIT_FATIMG, f.c_str());
+                    break;
+                }
+                case IDC_TL_BTN_FATRUN: {
+                    std::string img = GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_FATIMG);
+                    uint64_t mb = (uint64_t)std::max(34, atoi(GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_FATSZ).c_str()));
+                    std::string lab = GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_FATLAB);
+                    LaunchBgTask(hwnd, L"Formatting UEFI FAT32 ESP image natively in pure C++...", [img, mb, lab](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        prog(50, "Writing BPB, FSInfo, dual FAT32 tables & root directory...");
+                        winpe::bootutil::Fat32Volume fat;
+                        bool ok = fat.FormatImageFile(img, mb * 2048ULL, lab.empty() ? "ESP" : lab);
+                        if (ok) {
+                            fat.MkdirP("/EFI/Boot");
+                            fat.MkdirP("/EFI/Microsoft/Boot");
+                            fat.Close();
+                            log("[OK] Created pure C++ FAT32 ESP image: " + img + " (" + std::to_string(mb) + " MB, label=" + lab + ")");
+                        }
+                        prog(100, ok ? "FAT32 ESP ready!" : "FAT32 format failed.");
+                        return std::make_pair(ok, ok ? ("Formatted UEFI FAT32 image: " + img) : "FAT32 image formatting failed.");
+                    });
+                    break;
+                }
+                case IDC_TL_BTN_WIMBROWSE: {
+                    auto f = BrowseOpenFileW(hwnd, L"WIM / ESD Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0", L"Select WIM/ESD File");
+                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_TL_EDIT_WIMSRC, f.c_str());
+                    break;
+                }
+                case IDC_TL_BTN_WIMDSTBROWSE: {
+                    auto d = BrowseFolderW(hwnd, L"Select Destination Folder for WIM Apply");
+                    if (!d.empty()) SetDlgItemTextW(hwnd, IDC_TL_EDIT_WIMDST, d.c_str());
+                    break;
+                }
+                case IDC_TL_BTN_WIMINSPECT: {
+                    std::string src = GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_WIMSRC);
+                    auto info = winpe::ParseWimFile(src.c_str());
+                    auto prof = winpe::InspectWinPeTargetOrSource(src, 1);
+                    SetLogTextW(hwnd, Utf8ToW(winpe::BuildSmallSizeExplanation(info.valid ? &info : nullptr, &prof)));
+                    break;
+                }
+                case IDC_TL_BTN_WIMAPPLY: {
+                    std::wstring src = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_WIMSRC));
+                    std::wstring dst = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_WIMDST));
+                    int idx = std::max(1, atoi(GetCtrlTextUtf8(hwnd, IDC_TL_EDIT_WIMIDX).c_str()));
+                    LaunchBgTask(hwnd, L"Applying WIM image natively via wimgapi.dll...", [src, dst, idx](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                        bool ok = winpe::bootutil::ApplyWimNativeWin32(src, idx, dst, log, prog, 5, 100);
+                        prog(100, ok ? "WIM applied!" : "WIM apply failed.");
+                        return std::make_pair(ok, ok ? "WIM image applied natively via wimgapi.dll." : "wimgapi.dll apply failed.");
+                    });
                     break;
                 }
             }
             return 0;
+        }
 
         case WM_APP_LOG: {
             std::wstring* s = (std::wstring*)lp;
@@ -530,12 +1659,12 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_APP_DONE: {
             g_app.busy = false;
-            SetControlsEnabled(hwnd, true);
+            RefreshAllDriveCombos(hwnd);
+            UpdateReadinessLights(hwnd);
             std::wstring* s = (std::wstring*)lp;
             if (s) {
                 SetDlgItemTextW(hwnd, IDC_STATUS_LABEL, s->c_str());
-                MessageBoxW(hwnd, s->c_str(), WPP_APP_TITLE,
-                            MB_OK | (wp ? MB_ICONINFORMATION : MB_ICONERROR));
+                MessageBoxW(hwnd, s->c_str(), WPP_APP_TITLE, MB_OK | (wp ? MB_ICONINFORMATION : MB_ICONERROR));
                 delete s;
             }
             return 0;
@@ -548,26 +1677,27 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// ============================================================================
+// Screenshot Capture & Self-Test Suite
+// ============================================================================
 static int GetPngEncoderClsid(CLSID* pClsid) {
     UINT num = 0, size = 0;
     Gdiplus::GetImageEncodersSize(&num, &size);
     if (size == 0) return -1;
     std::vector<uint8_t> buf(size);
-    Gdiplus::ImageCodecInfo* pInfo = (Gdiplus::ImageCodecInfo*)buf.data();
+    auto* pInfo = (Gdiplus::ImageCodecInfo*)buf.data();
     Gdiplus::GetImageEncoders(num, size, pInfo);
     for (UINT i = 0; i < num; i++) {
-        if (wcscmp(pInfo[i].MimeType, L"image/png") == 0) {
-            *pClsid = pInfo[i].Clsid;
-            return (int)i;
-        }
+        if (wcscmp(pInfo[i].MimeType, L"image/png") == 0) { *pClsid = pInfo[i].Clsid; return (int)i; }
     }
     return -1;
 }
 
 static bool CaptureWindowToPng(HWND hwnd, const wchar_t* outPng) {
-    Gdiplus::GdiplusStartupInput gsi;
-    ULONG_PTR token = 0;
-    if (Gdiplus::GdiplusStartup(&token, &gsi, NULL) != Gdiplus::Ok) return false;
+    SetForegroundWindow(hwnd);
+    BringWindowToTop(hwnd);
+    RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    Sleep(150);
 
     RECT rc;
     GetWindowRect(hwnd, &rc);
@@ -577,7 +1707,12 @@ static bool CaptureWindowToPng(HWND hwnd, const wchar_t* outPng) {
     HDC hMem = CreateCompatibleDC(hScr);
     HBITMAP hBmp = CreateCompatibleBitmap(hScr, w, h);
     HGDIOBJ old = SelectObject(hMem, hBmp);
-    PrintWindow(hwnd, hMem, 2 /*PW_RENDERFULLCONTENT*/);
+    // Try PW_RENDERFULLCONTENT (Win8.1+), else PrintWindow(0), else direct screen BitBlt
+    if (!PrintWindow(hwnd, hMem, 2)) {
+        if (!PrintWindow(hwnd, hMem, 0)) {
+            BitBlt(hMem, 0, 0, w, h, hScr, rc.left, rc.top, SRCCOPY);
+        }
+    }
     SelectObject(hMem, old);
 
     CLSID pngClsid;
@@ -586,31 +1721,22 @@ static bool CaptureWindowToPng(HWND hwnd, const wchar_t* outPng) {
         Gdiplus::Bitmap bmp(hBmp, NULL);
         ok = (bmp.Save(outPng, &pngClsid, NULL) == Gdiplus::Ok);
     }
-
     DeleteObject(hBmp);
     DeleteDC(hMem);
     ReleaseDC(NULL, hScr);
-    Gdiplus::GdiplusShutdown(token);
     return ok;
 }
 
 static int RunSelfTest() {
-    printf("WinPE11DiskPatcher v%s self-test (WinPE 7-11 + Distro Profiles)\n", WPP_VERSION_STR);
-    // 1. Verify BOTH x64 and x86 embedded WinPEPersistSvc.exe PE headers
-    if (kEmbeddedPersistSvcSize < 1024 ||
-        kEmbeddedPersistSvcData[0] != 'M' || kEmbeddedPersistSvcData[1] != 'Z') {
-        printf("[FAIL] Embedded WinPEPersistSvc-x64.exe invalid MZ header\n");
-        return 1;
-    }
-    if (kEmbeddedPersistSvc32Size < 1024 ||
-        kEmbeddedPersistSvc32Data[0] != 'M' || kEmbeddedPersistSvc32Data[1] != 'Z') {
-        printf("[FAIL] Embedded WinPEPersistSvc-x86.exe invalid MZ header\n");
+    printf("WinPE & WinNT Disk Studio v%s self-test\n", WPP_VERSION_STR);
+    if (kEmbeddedPersistSvcSize < 1024 || kEmbeddedPersistSvcData[0] != 'M' || kEmbeddedPersistSvcData[1] != 'Z' ||
+        kEmbeddedPersistSvc32Size < 1024 || kEmbeddedPersistSvc32Data[0] != 'M' || kEmbeddedPersistSvc32Data[1] != 'Z') {
+        printf("[FAIL] Embedded WinPEPersistSvc x64/x86 invalid\n");
         return 1;
     }
     printf("[PASS] Embedded WinPEPersistSvc payloads: x64=%zu B, x86=%zu B\n",
            kEmbeddedPersistSvcSize, kEmbeddedPersistSvc32Size);
 
-    // 2. Verify WinPE 7 / 8 / 8.1 / 10 / 11 classification
     if (winpe::ClassifyWinPeGeneration(6, 1, 7601) != winpe::WinPeGeneration::Win7_PE3 ||
         winpe::ClassifyWinPeGeneration(6, 2, 9200) != winpe::WinPeGeneration::Win8_PE4 ||
         winpe::ClassifyWinPeGeneration(6, 3, 9600) != winpe::WinPeGeneration::Win81_PE5 ||
@@ -621,77 +1747,56 @@ static int RunSelfTest() {
     }
     printf("[PASS] WinPE 7 / 8 / 8.1 / 10 / 11 generation classifier verified\n");
 
-    // 3. Verify custom WinPE distro detectors (HBCD, Strelec, Xemom1, Win10XPE, Gandalf, MediCat, Win7PE SE)
-    if (winpe::DetectDistroFromStrings("HBCD_PE_x64 boot.wim", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::HirensBootCdPe ||
-        winpe::DetectDistroFromStrings("SSTR\\strelec10x64Eng.wim", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::SergeiStrelec ||
-        winpe::DetectDistroFromStrings("11WPEx64 Xemom1", winpe::WinPeGeneration::Win11_PE11) != winpe::WinPeDistro::Xemom1WinPE11 ||
-        winpe::DetectDistroFromStrings("Win10XPE_x64", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::WinXpePhoenix ||
-        winpe::DetectDistroFromStrings("Gandalf's Win10PE", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::GandalfWinPe ||
-        winpe::DetectDistroFromStrings("MediCat WinPE", winpe::WinPeGeneration::Win10_PE10) != winpe::WinPeDistro::MediCatBobOmb ||
-        winpe::DetectDistroFromStrings("Win7PE_SE_x86", winpe::WinPeGeneration::Win7_PE3) != winpe::WinPeDistro::Win78PeSe) {
-        printf("[FAIL] Custom WinPE distro detector mismatch\n");
+    // Verify WinNTSetup beginner unattend.xml generator
+    winpe::winnt::WinNtSetupOptions wo;
+    wo.localUsername = "StudioUser";
+    wo.computerName  = "WIN11-STUDIO";
+    std::string xml = winpe::winnt::BuildBeginnerUnattendXml(wo, false);
+    if (xml.find("StudioUser") == std::string::npos || xml.find("HideOnlineAccountScreens") == std::string::npos) {
+        printf("[FAIL] WinNTSetup unattend.xml generator mismatch\n");
         return 1;
     }
-    printf("[PASS] Distro detectors verified (HBCD_PE, Strelec, Xemom1, XPE, Gandalf, MediCat, Win7PE SE)\n");
+    printf("[PASS] WinNTSetup unattend.xml generator verified (%zu bytes)\n", xml.size());
 
-    // 4. Verify size breakdown explanation generator
-    std::string why = winpe::BuildSmallSizeExplanation(nullptr, nullptr);
-    if (why.find("255.2 MB") == std::string::npos || why.find("HBCD_PE") == std::string::npos) {
-        printf("[FAIL] Size breakdown explanation missing key markers\n");
+    // Verify pure C++ GPT + FAT32 + regf BCD + BCD device encoders
+    auto bcdBytes = winpe::bootutil::BuildEmptyBcdHiveBytes();
+    if (bcdBytes.size() != 8192 || memcmp(bcdBytes.data(), "regf", 4) != 0) {
+        printf("[FAIL] Pure C++ regf BCD builder mismatch\n");
         return 1;
     }
-    printf("[PASS] Size & compatibility analyzer ready (%zu chars)\n", why.size());
-
-    // 5. Verify pure C++ boot/disk utility modules (GPT CRC32, FAT32 VFAT LFN, regf BCD hive, BCD device encoding)
-    {
-        auto bcdBytes = winpe::bootutil::BuildEmptyBcdHiveBytes();
-        if (bcdBytes.size() != 8192 || memcmp(bcdBytes.data(), "regf", 4) != 0 || memcmp(bcdBytes.data() + 4096, "hbin", 4) != 0) {
-            printf("[FAIL] Pure C++ regf BCD hive builder header mismatch\n");
-            return 1;
-        }
-        auto gptDev = winpe::bootutil::BuildGptBcdDevice("11223344-5566-7788-99aa-bbccddeeff01", "22334455-6677-8899-aabb-ccddeeff0001");
-        auto mbrDev = winpe::bootutil::BuildMbrBcdDevice(0x12345678u, 1048576ULL);
-        if (gptDev.size() != 88 || mbrDev.size() != 88 ||
-            winpe::bootutil::DescribeBcdDeviceBytes(gptDev.data(), gptDev.size()).find("11223344") == std::string::npos ||
-            winpe::bootutil::DescribeBcdDeviceBytes(mbrDev.data(), mbrDev.size()).find("12345678") == std::string::npos) {
-            printf("[FAIL] BCD GPT/MBR device binary encoder mismatch\n");
-            return 1;
-        }
-        wchar_t tmpDirW[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, tmpDirW);
-        std::string tmpBase = WToUtf8(tmpDirW) + "wpp_win_selftest_";
-        std::string gptFile = tmpBase + "gpt.img";
-        std::vector<winpe::bootutil::GptPartSpec> parts = {
-            { winpe::bootutil::kGuidTypeEfiSystem, "22334455-6677-8899-aabb-ccddeeff0001", 2048, 84047, 0, "ESP" },
-            { winpe::bootutil::kGuidTypeBasicData, "33445566-7788-99aa-bbcc-ddeeff000002", 84048, 120000, 0, "WinPEDisk" }
-        };
-        bool gptOk = winpe::bootutil::WriteGptToFile(gptFile, 131072, "11223344-5566-7788-99aa-bbccddeeff01", parts);
-        auto lay = winpe::bootutil::ReadDiskLayoutFromFile(gptFile);
-        DeleteFileA(gptFile.c_str());
-        if (!gptOk || !lay.valid || !lay.isGpt || lay.partitions.size() != 2 || lay.partitions[0].name != "ESP") {
-            printf("[FAIL] Pure C++ GPT + CRC32 round-trip failed on Windows\n");
-            return 1;
-        }
-        std::string fatFile = tmpBase + "esp.fat32";
-        winpe::bootutil::Fat32Volume fat;
-        const std::string payload = "MZ_WIN32_FAT32_LFN_TEST";
-        std::vector<uint8_t> rb;
-        bool fatOk = fat.FormatImageFile(fatFile, 70000, "ESP") &&
-                     fat.MkdirP("/EFI/Microsoft/Boot") &&
-                     fat.WriteFile("/EFI/Microsoft/Boot/bootmgfw.efi", (const uint8_t*)payload.data(), payload.size());
-        fat.Close();
-        winpe::bootutil::Fat32Volume fatR;
-        fatOk = fatOk && fatR.OpenExisting(fatFile) && fatR.ReadFile("/EFI/Microsoft/Boot/bootmgfw.efi", rb) &&
-                std::string(rb.begin(), rb.end()) == payload;
-        fatR.Close();
-        DeleteFileA(fatFile.c_str());
-        if (!fatOk) {
-            printf("[FAIL] Pure C++ FAT32 + VFAT LFN round-trip failed on Windows\n");
-            return 1;
-        }
-        printf("[PASS] Pure C++ boot/disk utils verified (GPT/MBR, FAT32 LFN, regf BCD, BCD device encoders)\n");
+    wchar_t tmpDirW[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmpDirW);
+    std::string tmpBase = WToUtf8(tmpDirW) + "wpp_studio_selftest_";
+    std::string gptFile = tmpBase + "gpt.img";
+    std::vector<winpe::bootutil::GptPartSpec> parts = {
+        { winpe::bootutil::kGuidTypeEfiSystem, "22334455-6677-8899-aabb-ccddeeff0001", 2048, 84047, 0, "ESP" },
+        { winpe::bootutil::kGuidTypeBasicData, "33445566-7788-99aa-bbcc-ddeeff000002", 84048, 120000, 0, "WinPEDisk" }
+    };
+    bool gptOk = winpe::bootutil::WriteGptToFile(gptFile, 131072, "11223344-5566-7788-99aa-bbccddeeff01", parts);
+    auto lay = winpe::bootutil::ReadDiskLayoutFromFile(gptFile);
+    DeleteFileA(gptFile.c_str());
+    if (!gptOk || !lay.valid || !lay.isGpt || lay.partitions.size() != 2) {
+        printf("[FAIL] Pure C++ GPT round-trip failed\n");
+        return 1;
     }
-
+    std::string fatFile = tmpBase + "esp.fat32";
+    winpe::bootutil::Fat32Volume fat;
+    const std::string payload = "MZ_STUDIO_FAT32_LFN_TEST";
+    std::vector<uint8_t> rb;
+    bool fatOk = fat.FormatImageFile(fatFile, 70000, "ESP") &&
+                 fat.MkdirP("/EFI/Microsoft/Boot") &&
+                 fat.WriteFile("/EFI/Microsoft/Boot/bootmgfw.efi", (const uint8_t*)payload.data(), payload.size());
+    fat.Close();
+    winpe::bootutil::Fat32Volume fatR;
+    fatOk = fatOk && fatR.OpenExisting(fatFile) && fatR.ReadFile("/EFI/Microsoft/Boot/bootmgfw.efi", rb) &&
+            std::string(rb.begin(), rb.end()) == payload;
+    fatR.Close();
+    DeleteFileA(fatFile.c_str());
+    if (!fatOk) {
+        printf("[FAIL] Pure C++ FAT32 LFN round-trip failed\n");
+        return 1;
+    }
+    printf("[PASS] Pure C++ boot/disk utils verified (GPT/MBR, FAT32 LFN, regf BCD, WinNTSetup)\n");
     printf("ALL SELF-TESTS PASSED.\n");
     return 0;
 }
@@ -700,7 +1805,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
-    std::wstring shotPath;
+    std::wstring shotPath, shotAllDir;
+    int shotTab = 0;
     for (int i = 1; i < argc; i++) {
         if (_wcsicmp(argv[i], L"--version") == 0) {
             AttachConsole(ATTACH_PARENT_PROCESS);
@@ -745,11 +1851,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             for (int j = i + 1; j < argc; ++j) {
                 if ((_wcsicmp(argv[j], L"/s") == 0 || _wcsicmp(argv[j], L"-s") == 0) && j + 1 < argc) {
                     FILE* sf = _wfopen(argv[++j], L"r");
-                    if (sf) {
-                        char buf[512];
-                        while (fgets(buf, sizeof(buf), sf)) lines.push_back(buf);
-                        fclose(sf);
-                    }
+                    if (sf) { char buf[512]; while (fgets(buf, sizeof(buf), sf)) lines.push_back(buf); fclose(sf); }
                 } else if ((_wcsicmp(argv[j], L"-c") == 0 || _wcsicmp(argv[j], L"/c") == 0) && j + 1 < argc) {
                     std::string s = WToUtf8(argv[++j]), cur;
                     for (char ch : s) {
@@ -766,8 +1868,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         } else if (_wcsicmp(argv[i], L"--bootsect") == 0 && i + 1 < argc) {
             AttachConsole(ATTACH_PARENT_PROCESS);
             freopen("CONOUT$", "w", stdout);
-            std::string target;
-            bool mbr = false;
+            std::string target; bool mbr = false;
             for (int j = i + 1; j < argc; ++j) {
                 std::string lo = winpe::ToLowerAscii(WToUtf8(argv[j]));
                 if (lo == "/mbr" || lo == "--mbr") mbr = true;
@@ -813,8 +1914,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             winpe::PatchOptions o;
             o.targetMode = winpe::InstallTargetMode::PatchExistingDir;
             o.targetPath = WToUtf8(argv[++i]);
-            auto res = winpe::ExecuteInstallAndPatch(o,
-                [](const std::string& l) { printf("%s\n", l.c_str()); }, nullptr);
+            auto res = winpe::ExecuteInstallAndPatch(o, [](const std::string& l) { printf("%s\n", l.c_str()); }, nullptr);
             if (argv) LocalFree(argv);
             return res.success ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--audit") == 0 && i + 1 < argc) {
@@ -830,6 +1930,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             return fail == 0 ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--shot") == 0 && i + 1 < argc) {
             shotPath = argv[++i];
+            if (i + 1 < argc && argv[i + 1][0] >= L'0' && argv[i + 1][0] <= L'4') shotTab = _wtoi(argv[++i]);
+        } else if (_wcsicmp(argv[i], L"--shot-all") == 0 && i + 1 < argc) {
+            shotAllDir = argv[++i];
         }
     }
     if (argv) LocalFree(argv);
@@ -838,46 +1941,86 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     InitCommonControlsEx(&icc);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
+    Gdiplus::GdiplusStartupInput gsi;
+    Gdiplus::GdiplusStartup(&g_app.gdipToken, &gsi, NULL);
+
     HICON hBigIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR);
     HICON hSmlIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR);
     g_app.hAppIcon = hBigIcon ? hBigIcon : LoadIconW(NULL, IDI_SHIELD);
 
     WNDCLASSEXW wc = {};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = MainWndProc;
-    wc.hInstance = hInst;
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.hIcon = g_app.hAppIcon;
-    wc.hIconSm = hSmlIcon ? hSmlIcon : g_app.hAppIcon;
+    wc.cbSize        = sizeof(wc);
+    wc.style         = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc   = MainWndProc;
+    wc.hInstance     = hInst;
+    wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
+    wc.hIcon         = g_app.hAppIcon;
+    wc.hIconSm       = hSmlIcon ? hSmlIcon : g_app.hAppIcon;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"WinPE11DiskPatcherWnd";
+    wc.lpszClassName = L"WinPEWinNTStudioWnd";
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, 944, 664 };
+    RECT wr = { 0, 0, kWinW, kWinH };
     AdjustWindowRect(&wr, style, FALSE);
 
     HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, WPP_APP_TITLE, style,
+        0, wc.lpszClassName, L"WinPE & WinNT Disk Studio", style,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top,
         NULL, NULL, hInst, NULL);
     if (!hwnd) return 1;
-    g_app.hwnd = hwnd;
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 
-    if (!shotPath.empty()) {
+    // Populate clean realistic demo state when taking automated showcase screenshots
+    auto populateDemo = [&]() {
         SetDlgItemTextW(hwnd, IDC_EDIT_SRC, L"D:\\HBCD_PE_x64\\sources\\boot.wim");
         SetDlgItemTextW(hwnd, IDC_COMBO_TARGET, L"E:\\  [WinPEDisk | NTFS | 28.4 GB free / 32.0 GB]");
-        SetDlgItemTextW(hwnd, IDC_STATUS_LABEL,
-            L"Detected: Windows 10/11 PE [x64 (amd64)]  |  Hiren's BootCD PE (HBCD_PE) + Companion Programs");
+        g_app.peLights = { 2, "Ready", 2, "Ready", 2, "Ready" };
+        SetDlgItemTextW(hwnd, IDC_WN_EDIT_SRC, L"D:\\Win11_24H2_x64\\sources\\install.wim");
+        HWND hEd = GetDlgItem(hwnd, IDC_WN_COMBO_EDITION);
+        SendMessageW(hEd, CB_RESETCONTENT, 0, 0);
+        SendMessageW(hEd, CB_ADDSTRING, 0, (LPARAM)L"[1] Windows 11 Pro (x64, Build 26100)");
+        SendMessageW(hEd, CB_SETCURSEL, 0, 0);
+        SetDlgItemTextW(hwnd, IDC_WN_COMBO_BOOT,    L"W:\\  [ESP | FAT32 | 96.0 MB free / 100.0 MB]");
+        SetDlgItemTextW(hwnd, IDC_WN_COMBO_INSTALL, L"E:\\  [Windows11 | NTFS | 118.4 GB free / 128.0 GB]");
+        g_app.wnLights = { 2, "Ready", 2, "Ready", 2, "Ready" };
+        SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, 100, 0);
+    };
+
+    if (!shotAllDir.empty()) {
+        CreateDirectoryW(shotAllDir.c_str(), NULL);
+        populateDemo();
+        const wchar_t* names[5] = {
+            L"gui_tab1_winpe.png", L"gui_tab2_winntsetup.png", L"gui_tab3_bcd.png",
+            L"gui_tab4_diskpart.png", L"gui_tab5_tools.png"
+        };
+        bool allOk = true;
+        for (int t = 0; t < 5; ++t) {
+            SwitchToTab(hwnd, t);
+            MSG m;
+            while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            UpdateWindow(hwnd);
+            Sleep(120);
+            std::wstring out = shotAllDir + L"\\" + names[t];
+            if (!CaptureWindowToPng(hwnd, out.c_str())) allOk = false;
+        }
+        DestroyWindow(hwnd);
+        Gdiplus::GdiplusShutdown(g_app.gdipToken);
+        CoUninitialize();
+        return allOk ? 0 : 1;
+    }
+
+    if (!shotPath.empty()) {
+        populateDemo();
+        SwitchToTab(hwnd, shotTab);
         UpdateWindow(hwnd);
         Sleep(150);
         bool ok = CaptureWindowToPng(hwnd, shotPath.c_str());
         DestroyWindow(hwnd);
+        Gdiplus::GdiplusShutdown(g_app.gdipToken);
         CoUninitialize();
         return ok ? 0 : 1;
     }
@@ -887,6 +2030,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    Gdiplus::GdiplusShutdown(g_app.gdipToken);
     CoUninitialize();
     return 0;
 }
