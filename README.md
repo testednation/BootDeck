@@ -26,15 +26,27 @@
 
 - **Zero-Dependency Native C/C++17 Win32 GUI (`x64` & `x86`) + Linux CLI** — imports **only stock Windows DLLs** (`kernel32`, `user32`, `gdi32`, `gdiplus`, `advapi32`, `comctl32`, `comdlg32`, `shell32`, `ole32`, `dwmapi`), runs natively on **Windows 7 SP1 through Windows 11**.
 - **Permanent Disk & Registry Persistence Without Kernel Drivers** — embeds both `x64` and `x86` builds of **`WinPEPersistSvc.exe`**, disables FBWF (`Start=4`), and commits **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, **`HKU\.DEFAULT`**, and **`Users\Default\NTUSER.DAT` (`HKCU`)** across cold reboots while preserving ephemeral `SAM`/`SECURITY` hives.
-- **Universal WinPE 7–11 & Distro Auto-Detection** — automatically identifies **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **WinPE 11 by Xemom1 (`255.2 MB`)**, **Win10XPE / Win11XPE / PhoenixPE**, **Gandalf's PE**, **MediCat / Bob.Omb**, **Win7PE SE / Win8PE SE**, and **Microsoft ADK WinPE 3.x–11**.
-- **Automatic ISO Companion Copy & `X:\` / `Y:\` Drive Mapping** — copies external ISO folders (`HBCD_PE.ini`, `HBCD_PE\`, `Programs\`, `CustomDrivers\`, `SSTR\MInst\`, `CdUsb.y`, `Apps\`, `Tools\`) to the target NTFS disk and maps `Y:\` / `X:\` dynamically at boot so all portable desktop & Start Menu tools work standalone with no USB or ISO attached.
-- **End-to-End Verified in QEMU OVMF UEFI** — tested across cold reboots on both **official Hiren's BootCD PE x64 v2.0.2 (Windows 11 Build 22621)** and **Microsoft Windows 11 ADK `winpe.wim`**.
+- **Universal WinPE 7–11 & Distro Auto-Detection** — automatically identifies **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **Xemom1 Universal WinPE 7/8/10/11 (`W8PE/*.wim` & `PeSoft`)**, **Win10XPE / Win11XPE / PhoenixPE**, **Gandalf's PE**, **MediCat / Bob.Omb**, **Win7PE SE / Win8PE SE**, and **Microsoft ADK WinPE 3.x–11**.
+- **Automatic ISO Companion Copy & `X:\` / `Y:\` Drive Mapping** — copies external ISO folders (`HBCD_PE.ini`, `HBCD_PE\`, `Programs\`, `CustomDrivers\`, `SSTR\MInst\`, `W8PE\PeSoft\`, `CdUsb.y`, `Apps\`, `Tools\`) to the target NTFS disk and maps `Y:\` / `X:\` dynamically at boot so all portable desktop & Start Menu tools work standalone with no USB or ISO attached.
+- **End-to-End Verified in QEMU OVMF UEFI** — tested across cold reboots on **Xemom1 Universal WinPE (`64.wim` — 157.8 MiB)**, **official Hiren's BootCD PE x64 v2.0.2 (Windows 11 Build 22621)**, and **Microsoft Windows 11 ADK `winpe.wim`**.
 
 ---
 
 ## 1. Live QEMU Functional Test & Cold-Reboot Verification
 
-### A. Real Hiren's BootCD PE x64 v2.0.2 ISO Deployed to Permanent GPT Disk
+### A. Real Xemom1 Universal WinPE ISO (`W8PE/64.wim` — 157.8 MiB) Deployed to Permanent GPT Disk
+Deployed **`Windows_7_10PE_x86x64(EFI)_Universal_11.02.2017_by_Xemom1.iso`** (`748.7 MiB` multi-WIM ISO containing `64.wim` **157.8 MiB** Win8 x64, `10.wim` **138.1 MiB** Win10 x86, `86.wim` **113.1 MiB** Win8 x86, `XM86.wim` **101.8 MiB** Win7 x86 + `229 MB` `W8PE/PeSoft`) directly to a 1.3 GB GPT NTFS disk (`zero RAMDisk`, `zero FBWF`, `no ISO attached`) and booted in QEMU OVMF UEFI:
+
+**UEFI Flat-Boot — Xemom1 `PECMD` Driver Loader Splash (`32s` directly off GPT disk):**
+![Deployed Xemom1 WinPE UEFI Boot Splash](screenshots/qemu_xemom1_boot_splash.png)
+
+**Boot #1 — Full Xemom1 Explorer Desktop (`49s`, Dism++, TrueImage 2017, WinNTSetup, Total Commander, Disk Director 12, `Fixed [X]` + `Fixed [Y]` mapped from `W8PE/PeSoft` while `WinPEPersistSvc.exe` commits `SOFTWARE`/`DEFAULT` with singleton mutex guarding `PECMD`'s secondary `winpeshl.exe` call):**
+![Deployed Xemom1 WinPE Boot #1 Live Desktop](screenshots/qemu_xemom1_desktop.png)
+
+**Cold Reboot #2 — Clean Reboot Back to Full Desktop (`49s`) with `Found device y: Fixed [WinPEDisk]` & Persistent Desktop Files Surviving Across Cold Reboot:**
+![Deployed Xemom1 WinPE Cold Reboot Verified](screenshots/qemu_xemom1_cold_reboot.png)
+
+### B. Real Hiren's BootCD PE x64 v2.0.2 ISO Deployed to Permanent GPT Disk
 Deployed the official **4.3 GB `HBCD_PE_x64_v2.0.2.iso`** (Windows 11 Build `22621`, `4.24 GB` unpacked `boot.wim` + `2.6 GB` `Programs/` + `HBCD_PE/` + `HBCD_PE.ini` + `CustomDrivers/`) directly to a 9.0 GB GPT NTFS disk (`zero RAMDisk`, `zero FBWF`, `no ISO attached`) and booted in QEMU OVMF UEFI:
 
 **UEFI Flat-Boot Directly Off Persistent GPT Hard Disk (`Boot0001 UEFI QEMU HARDDISK`):**
@@ -46,7 +58,7 @@ Deployed the official **4.3 GB `HBCD_PE_x64_v2.0.2.iso`** (Windows 11 Build `226
 **Cold Reboot #2 — Clean Reboot Back to Full Desktop (`162s`, Chrome, Firefox, HBCD PE Menu, Control Panel, CMD) After 4-Hive Persistence Commit:**
 ![Deployed HBCD_PE v2.0.2 Cold Reboot Verified](screenshots/qemu_hbcd_pe_cold_reboot.png)
 
-### B. Microsoft ADK WinPE 11 — 4-Layer Cold-Reboot Persistence & Live Patcher GUI
+### C. Microsoft ADK WinPE 11 — 4-Layer Cold-Reboot Persistence & Live Patcher GUI
 Verified permanent survival across cold reboot for **NTFS disk files**, **`HKLM\SOFTWARE`**, **`HKLM\SYSTEM`**, **`HKCU`**, and live **`Y:\HBCD_PE.ini`** mapping:
 
 ![QEMU WinPE Cold-Reboot Persistence Verified](screenshots/qemu_winpe11_reboot_verified.png)
@@ -93,14 +105,15 @@ Even after applying `boot.wim` to an NTFS partition (`DISM /Apply-Image`) and bo
 `WinPE11DiskPatcher` embeds both **x64** and **x86** builds of **`WinPEPersistSvc.exe`** and applies 6 verified patches:
 1. **Disable FBWF (`ControlSet001\Services\fbwf\Start = 4`)** — all disk writes persist directly to NTFS.
 2. **Guarantee Win7–11 Boot Storage Drivers (`Start = 0`)** — covers both legacy Win7 (`msahci`, `iaStor`, `nvstor`, `pciide`, `atapi`) and modern Win8–11 (`storahci`, `stornvme`, `UASPStor`, `vmbus`, `storvsc`, `viostor`).
-3. **Configure Flat-Boot UEFI + BIOS BCD** — removes RAMDisk (`boot.wim` / `boot.sdi`), sets `detecthal=yes`, `winpe=yes`, and distro-specific boot title.
+3. **Configure Flat-Boot UEFI + BIOS BCD** — removes RAMDisk (`boot.wim` / `boot.sdi`), sets `detecthal=yes`, `winpe=yes`, `nointegritychecks=on`, `testsigning=on`, and distro-specific boot title; automatically detects `winload.efi` at either `System32\` or `System32\Boot\` and falls back to ISO `efi/boot/bootx64.efi` + `BCD` on ultra-slim WIMs (e.g. Xemom1).
 4. **Install Arch-Matched `WinPEPersistSvc.exe` + Chain Original Shell**:
    - Preserves custom `SYSTEM\Setup\CmdLine` (`PEShell.exe` / `PECMD.exe`) into `winpe_orig_cmdline.txt` AND existing `winpeshl.ini` (`HBCD_PE_Start.exe`, `PECMD`, `WinXShell`) into `winpeshl.orig.ini`.
+   - Guards against recursion via a named singleton mutex (`Global\WinPEPersistSvc_Daemon_Singleton`) when `PECMD.INI` re-invokes `winpeshl.exe` (`wpeinit.exe`).
    - Commits **`SOFTWARE` & `DEFAULT`** via `RegSaveKeyExW` + **`RegReplaceKeyW`** (with `smss.exe` `PendingFileRenameOperations` fallback), leaving ephemeral `SAM`/`SECURITY` untouched so `lsass.exe` never hits `0xc000021a`.
    - Commits **`Users\Default\NTUSER.DAT` (`HKCU`)** live.
-   - Restores **`SetupType = 1`**, **`SystemSetupInProgress = 1`**, and **`fbwf\Start = 4`**, strips conflicting `DOS Devices\X:` / `MountedDevices`, then commits **`SYSTEM`** live.
+   - On **Windows 10/11 (NT 10.0+)**, restores `SetupType = 1`, `SystemSetupInProgress = 1`, disables RAMDisk/FBWF drivers (`fbwf`, `firadisk`, `winvblk`, `svbus`), strips conflicting `DOS Devices\X:` / `MountedDevices` / `Respecialize` / `LsaPid`, and commits **`SYSTEM`** live; on **Windows 7/8/8.1 (NT 6.x)**, preserves the clean patched `SYSTEM` hive on disk while committing `SOFTWARE`, `DEFAULT`, `NTUSER.DAT`, and NTFS files so NT 6.x boots cleanly every cold reboot.
    - Syncs every 60s, on tray click, via CLI (`--save` / `--reboot` / `--shutdown`), and on `WM_QUERYENDSESSION` / `WM_ENDSESSION` / `CTRL_SHUTDOWN_EVENT`.
-5. **Dynamic `X:\` & `Y:\` Compatibility** — maps `X:` via `DefineDosDeviceW` only when `%SystemDrive% != X:`, and maps `Y:` when `HBCD_PE.ini` / `CdUsb.y` / `SSTR\MInst` / `Programs` exists on the boot disk.
+5. **Dynamic `X:\` & `Y:\` Compatibility** — maps `X:` via `DefineDosDeviceW` only when `%SystemDrive% != X:`, and maps `Y:` when `HBCD_PE.ini` / `CdUsb.y` / `SSTR\MInst` / `W8PE\PeSoft` / `Programs` exists on the boot disk.
 6. **External Companion Copy & CompactOS Guard** — copies HBCD/Strelec/XPE companion folders to the target disk, disables `pagefile.sys`, and auto-guards `/Compact` to Windows 10/11 only.
 
 ---

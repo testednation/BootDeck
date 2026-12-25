@@ -225,7 +225,8 @@ static std::wstring FindSourceIsoRootW(const std::wstring& srcWimW) {
     size_t pos = dir.find_last_of(L"\\/");
     std::wstring leaf = (pos == std::wstring::npos) ? dir : dir.substr(pos + 1);
     if (_wcsicmp(leaf.c_str(), L"sources") == 0 || _wcsicmp(leaf.c_str(), L"SSTR") == 0 ||
-        _wcsicmp(leaf.c_str(), L"boot") == 0 || _wcsicmp(leaf.c_str(), L"casper") == 0) {
+        _wcsicmp(leaf.c_str(), L"W8PE") == 0 || _wcsicmp(leaf.c_str(), L"boot") == 0 ||
+        _wcsicmp(leaf.c_str(), L"casper") == 0) {
         std::wstring parent = ParentDirW(dir);
         if (!parent.empty()) return parent;
     }
@@ -236,6 +237,7 @@ static void ScanCompanionItemsW(const std::wstring& isoRoot, DetectedWinPeProfil
     if (isoRoot.empty() || !DirExistsW(isoRoot)) return;
     static const wchar_t* kCompanions[] = {
         L"HBCD_PE.ini", L"HBCD_PE", L"CustomDrivers", L"CdUsb.y", L"Programs", L"PEPrograms",
+        L"W8PE\\PeSoft", L"PeSoft", L"W8PE\\GUEST.INI", L"GUEST.INI",
         L"MInst", L"SSTR\\MInst", L"Apps", L"Tools", L"PortableApps", L"HBCD", L"Version.txt"
     };
     for (const wchar_t* item : kCompanions) {
@@ -765,6 +767,12 @@ PatchResult ExecuteInstallAndPatch(
                 L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", bcdStore.c_str());
             RunCmdCapture(bcdCmd, onLog);
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdedit.exe /store \"%s\" /set {default} nointegritychecks on", bcdStore.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdedit.exe /store \"%s\" /set {default} testsigning on", bcdStore.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", bcdStore.c_str(), descW.c_str());
             RunCmdCapture(bcdCmd, onLog);
             log("[OK] Configured Flat-Boot UEFI BCD (winpe=" + WideToUtf8(winpeVal) + ", detecthal=yes)");
@@ -776,6 +784,12 @@ PatchResult ExecuteInstallAndPatch(
             RunCmdCapture(bcdCmd, onLog);
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", biosBcd.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdedit.exe /store \"%s\" /set {default} nointegritychecks on", biosBcd.c_str());
+            RunCmdCapture(bcdCmd, onLog);
+            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
+                L"bcdedit.exe /store \"%s\" /set {default} testsigning on", biosBcd.c_str());
             RunCmdCapture(bcdCmd, onLog);
             _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
                 L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", biosBcd.c_str(), descW.c_str());

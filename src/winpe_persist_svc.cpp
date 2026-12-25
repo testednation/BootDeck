@@ -133,10 +133,11 @@ static void EnsureExternalDriveMappings() {
         }
     }
 
-    // 2. Dynamic Y:\ compatibility for HBCD_PE, Sergei Strelec, Win10XPE/Win11XPE, PhoenixPE, Gandalf, MediCat
+    // 2. Dynamic Y:\ compatibility for HBCD_PE, Sergei Strelec, Xemom1, Win10XPE/Win11XPE, PhoenixPE, Gandalf, MediCat
     if (_wcsicmp(g_sysDrive, L"Y:") != 0 && GetDriveTypeW(L"Y:\\") == DRIVE_NO_ROOT_DIR) {
         const wchar_t* markers[] = {
-            L"HBCD_PE.ini", L"CdUsb.y", L"SSTR\\MInst", L"Programs", L"PEPrograms", L"MInst", L"HBCD"
+            L"HBCD_PE.ini", L"HBCD_PE", L"CdUsb.y", L"SSTR\\MInst", L"W8PE\\PeSoft", L"PeSoft",
+            L"Programs", L"PEPrograms", L"MInst", L"HBCD"
         };
         bool hasCompanion = false;
         for (const wchar_t* m : markers) {
@@ -257,22 +258,48 @@ static void FlushSystemVolume() {
     }
 }
 
+static bool IsNt6Os() {
+    // Check CurrentMajorVersionNumber in SOFTWARE (absent on Win7/8/8.1, >= 10 on Win10/11)
+    HKEY hVer = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", 0, KEY_READ, &hVer) == ERROR_SUCCESS) {
+        DWORD maj = 0, cb = sizeof(maj);
+        LONG rc = RegGetValueW(hVer, NULL, L"CurrentMajorVersionNumber", RRF_RT_REG_DWORD, NULL, &maj, &cb);
+        RegCloseKey(hVer);
+        if (rc == ERROR_SUCCESS && maj >= 10) return false;
+        return true;
+    }
+    return false;
+}
+
 static void EnsureSystemBootKeysForNextBoot() {
-    // Winlogon resets HKLM\SYSTEM\Setup\SetupType from 1 to 0 in memory after launching winpeshl.exe!
-    // Restore SetupType=1 & SystemSetupInProgress=1 & fbwf\Start=4 right before committing SYSTEM
-    // so the next boot always launches the WinPE shell cleanly without 0x9A BSOD or login hang.
+    // Winlogon resets HKLM\SYSTEM\Setup\SetupType from 1 to 0 in memory after launching winpeshl.exe,
+    // and PECMD.INI / wpeinit may set SystemSetupInProgress=0 or Respecialize=1!
     HKEY hSetup = NULL;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\Setup", 0, KEY_WRITE, &hSetup) == ERROR_SUCCESS) {
         DWORD one = 1;
         RegSetValueExW(hSetup, L"SetupType", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
         RegSetValueExW(hSetup, L"SystemSetupInProgress", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
+        RegDeleteValueW(hSetup, L"Respecialize");
         RegCloseKey(hSetup);
     }
-    HKEY hFbwf = NULL;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\ControlSet001\\Services\\fbwf", 0, KEY_WRITE, &hFbwf) == ERROR_SUCCESS) {
-        DWORD four = 4;
-        RegSetValueExW(hFbwf, L"Start", 0, REG_DWORD, (const BYTE*)&four, sizeof(four));
-        RegCloseKey(hFbwf);
+    // Strip volatile LSA PID written at boot by lsass.exe
+    HKEY hLsa = NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\ControlSet001\\Control\\Lsa", 0, KEY_WRITE, &hLsa) == ERROR_SUCCESS) {
+        RegDeleteValueW(hLsa, L"LsaPid");
+        RegCloseKey(hLsa);
+    }
+    // Disable volatile/unsigned RAMDisk boot-start drivers (fbwf, firadisk, winvblk, svbus)
+    // that PECMD.INI / Xemom1 scripts install at runtime and would block winload.efi on next UEFI reboot!
+    const wchar_t* disableDrvs[] = { L"fbwf", L"firadisk", L"winvblk", L"svbus" };
+    for (const wchar_t* drv : disableDrvs) {
+        wchar_t svcKey[128];
+        _snwprintf_s(svcKey, _countof(svcKey), _TRUNCATE, L"SYSTEM\\ControlSet001\\Services\\%s", drv);
+        HKEY hDrv = NULL;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, svcKey, 0, KEY_WRITE, &hDrv) == ERROR_SUCCESS) {
+            DWORD four = 4;
+            RegSetValueExW(hDrv, L"Start", 0, REG_DWORD, (const BYTE*)&four, sizeof(four));
+            RegCloseKey(hDrv);
+        }
     }
     // Remove static DOS Devices\X: if present (shadows real flat-boot X: volume and causes 0xc000021a!)
     HKEY hDos = NULL;
@@ -328,10 +355,16 @@ static bool CommitAllChanges(const wchar_t* reason) {
             SaveAndCommitHive(HKEY_CURRENT_USER, NULL, ntuser, false);
         }
 
-        // MUST commit SYSTEM LAST so it contains SetupType=1 + PendingFileRenameOperations for SOFTWARE/DEFAULT/SAM/SECURITY!
-        EnsureSystemBootKeysForNextBoot();
-        _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\SYSTEM", cfgDir);
-        if (!SaveAndCommitHive(HKEY_LOCAL_MACHINE, L"SYSTEM", path, false)) ok = false;
+        // On Windows 10/11 (NT 10.0+): commit SYSTEM live after restoring SetupType=1 + SystemSetupInProgress=1.
+        // On Windows 7/8/8.1 (NT 6.x): RegSaveKeyExW(SYSTEM) captures volatile PnP/HAL/LSA runtime keys that stall
+        // NT 6.x cold reboots, so preserve the clean patched SYSTEM hive while persisting SOFTWARE, DEFAULT & HKCU!
+        if (!IsNt6Os()) {
+            EnsureSystemBootKeysForNextBoot();
+            _snwprintf_s(path, _countof(path), _TRUNCATE, L"%s\\SYSTEM", cfgDir);
+            if (!SaveAndCommitHive(HKEY_LOCAL_MACHINE, L"SYSTEM", path, false)) ok = false;
+        } else {
+            LogLine(L"NT 6.x (Win7/8/8.1 PE) detected: preserved clean SYSTEM hive; SOFTWARE/DEFAULT/HKCU committed OK");
+        }
     }
 
     FlushSystemVolume();
@@ -341,10 +374,59 @@ static bool CommitAllChanges(const wchar_t* reason) {
     return ok;
 }
 
+static bool LaunchWinpeshlOrigIni() {
+    bool launchedAny = false;
+    wchar_t origIni[MAX_PATH];
+    _snwprintf_s(origIni, _countof(origIni), _TRUNCATE, L"%s\\System32\\winpeshl.orig.ini", g_winDir);
+    if (GetFileAttributesW(origIni) != INVALID_FILE_ATTRIBUTES) {
+        wchar_t appPath[MAX_PATH] = {};
+        if (GetPrivateProfileStringW(L"LaunchApp", L"AppPath", L"", appPath, _countof(appPath), origIni) > 0) {
+            wchar_t exp[MAX_PATH];
+            ExpandEnvironmentStringsW(appPath, exp, _countof(exp));
+            STARTUPINFOW si = { sizeof(si) };
+            PROCESS_INFORMATION pi = {};
+            if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                LogLine(L"Launched original [LaunchApp]: %s", exp);
+                launchedAny = true;
+            }
+        }
+        wchar_t sectionBuf[8192] = {};
+        DWORD len = GetPrivateProfileSectionW(L"LaunchApps", sectionBuf, _countof(sectionBuf), origIni);
+        if (len > 0) {
+            for (const wchar_t* p = sectionBuf; *p; p += wcslen(p) + 1) {
+                std::wstring line(p);
+                std::wstring cmd;
+                size_t comma = line.find(L',');
+                if (comma != std::wstring::npos) {
+                    std::wstring exe = line.substr(0, comma);
+                    std::wstring args = line.substr(comma + 1);
+                    for (wchar_t& ch : args) if (ch == L',') ch = L' ';
+                    cmd = L"\"" + exe + L"\" " + args;
+                } else {
+                    cmd = line;
+                }
+                wchar_t exp[1024];
+                ExpandEnvironmentStringsW(cmd.c_str(), exp, _countof(exp));
+                STARTUPINFOW si = { sizeof(si) };
+                PROCESS_INFORMATION pi = {};
+                if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    LogLine(L"Launched original [LaunchApps]: %s", exp);
+                    launchedAny = true;
+                }
+            }
+        }
+    }
+    return launchedAny;
+}
+
 static void LaunchOriginalShell() {
     bool launchedAny = false;
 
-    // 1. Check preserved original SYSTEM\Setup\CmdLine (used by Win7PE SE, Win8PE SE, older HBCD, Gandalf)
+    // 1. Check preserved original SYSTEM\Setup\CmdLine (used by Xemom1 PECMD, Win7PE SE, Win8PE SE, Gandalf)
     wchar_t origCmdFile[MAX_PATH];
     _snwprintf_s(origCmdFile, _countof(origCmdFile), _TRUNCATE, L"%s\\System32\\winpe_orig_cmdline.txt", g_winDir);
     if (GetFileAttributesW(origCmdFile) != INVALID_FILE_ATTRIBUTES) {
@@ -373,52 +455,9 @@ static void LaunchOriginalShell() {
         }
     }
 
-    // 2. Check preserved winpeshl.orig.ini (used by HBCD_PE, Sergei Strelec, Xemom1, Win10XPE/PhoenixPE, ADK)
-    wchar_t origIni[MAX_PATH];
-    _snwprintf_s(origIni, _countof(origIni), _TRUNCATE, L"%s\\System32\\winpeshl.orig.ini", g_winDir);
-    if (!launchedAny && GetFileAttributesW(origIni) != INVALID_FILE_ATTRIBUTES) {
-        // Parse [LaunchApp] AppPath=... and [LaunchApps] lines
-        wchar_t appPath[MAX_PATH] = {};
-        if (GetPrivateProfileStringW(L"LaunchApp", L"AppPath", L"", appPath, _countof(appPath), origIni) > 0) {
-            wchar_t exp[MAX_PATH];
-            ExpandEnvironmentStringsW(appPath, exp, _countof(exp));
-            STARTUPINFOW si = { sizeof(si) };
-            PROCESS_INFORMATION pi = {};
-            if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-                CloseHandle(pi.hThread);
-                CloseHandle(pi.hProcess);
-                LogLine(L"Launched original [LaunchApp]: %s", exp);
-                launchedAny = true;
-            }
-        }
-        wchar_t sectionBuf[8192] = {};
-        DWORD len = GetPrivateProfileSectionW(L"LaunchApps", sectionBuf, _countof(sectionBuf), origIni);
-        if (len > 0) {
-            for (const wchar_t* p = sectionBuf; *p; p += wcslen(p) + 1) {
-                std::wstring line(p);
-                // Format in winpeshl.ini can be "exe, arg1, arg2" or "exe"
-                std::wstring cmd;
-                size_t comma = line.find(L',');
-                if (comma != std::wstring::npos) {
-                    std::wstring exe = line.substr(0, comma);
-                    std::wstring args = line.substr(comma + 1);
-                    for (wchar_t& ch : args) if (ch == L',') ch = L' ';
-                    cmd = L"\"" + exe + L"\" " + args;
-                } else {
-                    cmd = line;
-                }
-                wchar_t exp[1024];
-                ExpandEnvironmentStringsW(cmd.c_str(), exp, _countof(exp));
-                STARTUPINFOW si = { sizeof(si) };
-                PROCESS_INFORMATION pi = {};
-                if (CreateProcessW(NULL, exp, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-                    CloseHandle(pi.hThread);
-                    CloseHandle(pi.hProcess);
-                    LogLine(L"Launched original [LaunchApps]: %s", exp);
-                    launchedAny = true;
-                }
-            }
-        }
+    // 2. Check preserved winpeshl.orig.ini (used by HBCD_PE, Sergei Strelec, Win10XPE/PhoenixPE, ADK)
+    if (!launchedAny) {
+        launchedAny = LaunchWinpeshlOrigIni();
     }
 
     if (!launchedAny) {
@@ -564,6 +603,16 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
             L"WinPEPersistSvc Status: Mode=%s Drive=%s Log=%s",
             g_isMiniNT ? L"MiniNT-AtomicCommit" : L"NativeKernel-RW", g_sysDrive, g_logPath);
         LogLine(L"%s", info);
+        return 0;
+    }
+
+    // Single-instance guard: if PECMD.INI calls winpeshl.exe while we are already running,
+    // pass through directly to winpeshl.orig.ini (e.g. wpeinit.exe) and exit cleanly without recursion!
+    HANDLE hSingle = CreateMutexW(NULL, FALSE, L"Global\\WinPEPersistSvc_Daemon_Singleton");
+    if (hSingle && GetLastError() == ERROR_ALREADY_EXISTS) {
+        LogLine(L"Secondary winpeshl invocation detected (e.g. PECMD.INI); delegating to winpeshl.orig.ini");
+        LaunchWinpeshlOrigIni();
+        CloseHandle(hSingle);
         return 0;
     }
 

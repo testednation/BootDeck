@@ -46,7 +46,7 @@ static std::string FindSourceIsoRoot(const std::string& srcWim) {
     std::string dir = ParentDir(srcWim);
     size_t pos = dir.find_last_of('/');
     std::string leaf = ToLowerAscii(pos == std::string::npos ? dir : dir.substr(pos + 1));
-    if (leaf == "sources" || leaf == "sstr" || leaf == "boot" || leaf == "casper") {
+    if (leaf == "sources" || leaf == "sstr" || leaf == "w8pe" || leaf == "boot" || leaf == "casper") {
         return ParentDir(dir);
     }
     return dir;
@@ -178,6 +178,7 @@ static void ScanCompanionItemsPosix(const std::string& isoRoot, DetectedWinPePro
     if (!DirExists(isoRoot)) return;
     static const char* kCompanions[] = {
         "HBCD_PE.ini", "HBCD_PE", "CustomDrivers", "CdUsb.y", "Programs", "PEPrograms",
+        "W8PE/PeSoft", "PeSoft", "W8PE/GUEST.INI", "GUEST.INI",
         "MInst", "SSTR/MInst", "Apps", "Tools", "PortableApps", "HBCD", "Version.txt"
     };
     for (const char* item : kCompanions) {
@@ -524,12 +525,66 @@ PatchResult ExecuteInstallAndPatch(
     }
 
     prog(78, "Extracting UEFI boot files & building Flat-Boot GPT BCD...");
+    std::string isoRoot  = FindSourceIsoRoot(opts.sourcePath);
     std::string bootmgfw = workDir + "/bootmgfw.efi";
     std::string bcdFile  = workDir + "/BCD";
-    RunSh("ntfscat '" + osImg + "' /Windows/Boot/EFI/bootmgfw.efi > '" + bootmgfw + "'", onLog);
-    if (RunSh("ntfscat '" + osImg + "' /Windows/System32/config/BCD-Template > '" + bcdFile + "' 2>/dev/null", onLog) != 0 || !FileExists(bcdFile)) {
-        res.summary = "Could not locate BCD-Template inside WIM";
+
+    // 1. Locate bootmgfw.efi (inside WIM first, else ISO fallback for slim WinPEs like Xemom1)
+    bool hasBootmgfw = (RunSh("ntfscat '" + osImg + "' /Windows/Boot/EFI/bootmgfw.efi > '" + bootmgfw + "' 2>/dev/null", onLog) == 0 &&
+                        FileExists(bootmgfw));
+    if (hasBootmgfw) { struct stat st; if (stat(bootmgfw.c_str(), &st) != 0 || st.st_size < 65536) hasBootmgfw = false; }
+    if (!hasBootmgfw) {
+        const char* efiCands[] = {
+            "efi/boot/bootx64.efi", "EFI/Boot/bootx64.efi", "EFI/BOOT/BOOTX64.EFI",
+            "efi/microsoft/boot/bootmgfw.efi", "EFI/Microsoft/Boot/bootmgfw.efi",
+            "bootmgr.efi", "Bootmgr.efi"
+        };
+        for (const char* rel : efiCands) {
+            std::string p = isoRoot + "/" + rel;
+            if (FileExists(p)) {
+                RunSh("cp '" + p + "' '" + bootmgfw + "'", onLog);
+                hasBootmgfw = true;
+                log("[OK] Using ISO UEFI boot manager fallback: " + p);
+                break;
+            }
+        }
+    }
+    if (!hasBootmgfw) {
+        res.summary = "Could not locate bootmgfw.efi/bootx64.efi inside WIM or ISO root";
         return res;
+    }
+
+    // 2. Locate BCD-Template (inside WIM first, else ISO BCD fallback for slim WinPEs like Xemom1)
+    bool hasBcd = (RunSh("ntfscat '" + osImg + "' /Windows/System32/config/BCD-Template > '" + bcdFile + "' 2>/dev/null", onLog) == 0 &&
+                   FileExists(bcdFile));
+    if (hasBcd) { struct stat st; if (stat(bcdFile.c_str(), &st) != 0 || st.st_size < 4096) hasBcd = false; }
+    if (!hasBcd) {
+        const char* bcdCands[] = {
+            "efi/microsoft/boot/BCD", "efi/microsoft/boot/bcd",
+            "EFI/Microsoft/Boot/BCD", "EFI/Microsoft/Boot/bcd",
+            "W8PE/Bcd", "W8PE/BCD", "boot/BCD", "boot/bcd", "Boot/BCD"
+        };
+        for (const char* rel : bcdCands) {
+            std::string p = isoRoot + "/" + rel;
+            if (FileExists(p)) {
+                RunSh("cp '" + p + "' '" + bcdFile + "'", onLog);
+                hasBcd = true;
+                log("[OK] Using ISO BCD template fallback: " + p);
+                break;
+            }
+        }
+    }
+    if (!hasBcd) {
+        res.summary = "Could not locate BCD-Template inside WIM or ISO root";
+        return res;
+    }
+
+    // 3. Detect actual winload.efi path (\Windows\System32\winload.efi vs \Windows\System32\Boot\winload.efi)
+    std::string winloadPath = "\\Windows\\System32\\winload.efi";
+    if (RunSh("ntfscat '" + osImg + "' /Windows/System32/winload.efi >/dev/null 2>&1", onLog) != 0 &&
+        RunSh("ntfscat '" + osImg + "' /Windows/System32/Boot/winload.efi >/dev/null 2>&1", onLog) == 0) {
+        winloadPath = "\\Windows\\System32\\Boot\\winload.efi";
+        log("[OK] Detected OS loader at " + winloadPath);
     }
 
     const char* diskGuid = "11223344-5566-7788-99aa-bbccddeeff01";
@@ -539,6 +594,7 @@ PatchResult ExecuteInstallAndPatch(
     auto osBytes  = BuildGptBcdDevice(diskGuid, osGuid);
     uint8_t winpeByte = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit) ? 1 : 0;
     uint8_t oneByte = 1;
+    uint64_t zeroTimeout = 0;
     const std::string osLoaderGuid = "{7619dcc9-fafe-11d9-b411-000476eba25f}";
     const std::string bootMgrGuid  = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
     std::string desc = (prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)";
@@ -548,16 +604,19 @@ PatchResult ExecuteInstallAndPatch(
     PatchHiveSz(bcdFile, mgr + "\\12000002", "Element", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
     PatchHiveSz(bcdFile, mgr + "\\23000003", "Element", osLoaderGuid);
     PatchHiveMultiSz(bcdFile, mgr + "\\24000001", "Element", osLoaderGuid);
+    PatchHiveValue(bcdFile, mgr + "\\25000004", "Element", hive_t_REG_BINARY, (const uint8_t*)&zeroTimeout, 8);
 
     std::string objRoot = "Objects\\" + osLoaderGuid;
     PatchHiveDword(bcdFile, objRoot + "\\Description", "Type", 0x10200003u);
     std::string obj = objRoot + "\\Elements";
     PatchHiveValue(bcdFile, obj + "\\11000001", "Element", hive_t_REG_BINARY, osBytes.data(), osBytes.size());
     PatchHiveValue(bcdFile, obj + "\\21000001", "Element", hive_t_REG_BINARY, osBytes.data(), osBytes.size());
-    PatchHiveSz(bcdFile, obj + "\\12000002", "Element", "\\Windows\\System32\\winload.efi");
+    PatchHiveSz(bcdFile, obj + "\\12000002", "Element", winloadPath);
     PatchHiveSz(bcdFile, obj + "\\12000004", "Element", desc);
     PatchHiveMultiSz(bcdFile, obj + "\\14000006", "Element", "{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}");
     PatchHiveSz(bcdFile, obj + "\\22000002", "Element", "\\Windows");
+    PatchHiveValue(bcdFile, obj + "\\16000048", "Element", hive_t_REG_BINARY, &oneByte, 1);
+    PatchHiveValue(bcdFile, obj + "\\16000049", "Element", hive_t_REG_BINARY, &oneByte, 1);
     PatchHiveValue(bcdFile, obj + "\\26000010", "Element", hive_t_REG_BINARY, &oneByte, 1);
     PatchHiveValue(bcdFile, obj + "\\26000022", "Element", hive_t_REG_BINARY, &winpeByte, 1);
 
