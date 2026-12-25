@@ -1,5 +1,5 @@
 # WinPE Disk Patcher & Persistent Installer (WinPE 7-11) - Build System
-VERSION := 1.2.1
+VERSION := 1.3.0
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres
@@ -43,17 +43,19 @@ build/WinPEPersistSvc32.exe: src/winpe_persist_svc.cpp build/obj-x86/app.res
 src/embedded_persist_svc.h: build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
 	python3 -c 'd64=open("build/WinPEPersistSvc.exe","rb").read(); d32=open("build/WinPEPersistSvc32.exe","rb").read(); f=open("$@","w"); f.write("// Auto-generated x64 + x86 WinPEPersistSvc payloads\n#pragma once\n#include <stdint.h>\n#include <stddef.h>\n"); f.write("static const size_t kEmbeddedPersistSvcSize = %d;\nstatic const uint8_t kEmbeddedPersistSvcData[] = {\n" % len(d64)); [f.write("    "+", ".join("0x%02X"%b for b in d64[i:i+16])+",\n") for i in range(0,len(d64),16)]; f.write("};\n"); f.write("static const size_t kEmbeddedPersistSvc32Size = %d;\nstatic const uint8_t kEmbeddedPersistSvc32Data[] = {\n" % len(d32)); [f.write("    "+", ".join("0x%02X"%b for b in d32[i:i+16])+",\n") for i in range(0,len(d32),16)]; f.write("};\n")'
 
-build/WinPE11DiskPatcher.exe: src/gui_main.cpp src/win32_patcher.cpp src/patcher_core.h src/wim_parser.h src/embedded_persist_svc.h build/obj-x64/app.res
+BOOT_HDRS := src/patcher_core.h src/wim_parser.h src/gpt_mbr.h src/fat32_fs.h src/regf_hive.h src/bcd_utils.h src/win_diskpart.h
+
+build/WinPE11DiskPatcher.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x64/app.res
 	@mkdir -p build
 	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va src/gui_main.cpp src/win32_patcher.cpp build/obj-x64/app.res -o build/WinPE11DiskPatcher-$(VERSION)-x64.exe $(GUI_LIBS)
 	cp -f build/WinPE11DiskPatcher-$(VERSION)-x64.exe $@
 
-build/WinPE11DiskPatcher32.exe: src/gui_main.cpp src/win32_patcher.cpp src/patcher_core.h src/wim_parser.h src/embedded_persist_svc.h build/obj-x86/app.res
+build/WinPE11DiskPatcher32.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x86/app.res
 	@mkdir -p build
 	$(CXX32) $(WIN_COMMON) src/gui_main.cpp src/win32_patcher.cpp build/obj-x86/app.res -o build/WinPE11DiskPatcher-$(VERSION)-x86.exe $(GUI_LIBS)
 	cp -f build/WinPE11DiskPatcher-$(VERSION)-x86.exe $@
 
-build/winpe11-patcher-linux: src/linux_cli.cpp src/patcher_core.h src/wim_parser.h src/embedded_persist_svc.h
+build/winpe11-patcher-linux: src/linux_cli.cpp $(BOOT_HDRS) src/embedded_persist_svc.h
 	@mkdir -p build
 	$(CXXLIN) -std=c++17 -Wall -Wextra -Wno-unused-parameter -O2 src/linux_cli.cpp -lhivex -o $@
 

@@ -118,16 +118,29 @@ Even after applying `boot.wim` to an NTFS partition (`DISM /Apply-Image`) and bo
 
 ---
 
-## 5. Quick Start & Building from Source
+## 5. Built-In Native C++17 Boot & Disk Utilities (Zero External EXEs)
+
+Even inside ultra-slim WinPE images where `bcdboot.exe`, `bcdedit.exe`, `diskpart.exe`, `bootsect.exe`, and `dism.exe` have been stripped out, `WinPE11DiskPatcher` implements every required boot and disk utility natively in pure C++17 (with zero non-Windows DLL imports):
+
+| Built-In C++17 Module | Replaces | How It Works (Windows & Linux) |
+|---|---|---|
+| **`src/bcd_utils.h`** + **`src/regf_hive.h`** | `bcdboot.exe`, `bcdedit.exe` | Copies UEFI (`bootmgfw.efi` → `EFI\Microsoft\Boot` & `EFI\Boot\bootx64/ia32.efi`, `Fonts`, `en-US`) and BIOS (`bootmgr`) files with slim-ISO fallback, queries live GPT/MBR partition geometry via `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` + `IOCTL_DISK_GET_DRIVE_LAYOUT_EX`, synthesizes a clean Windows `regf` BCD hive from scratch if `BCD-Template` is absent, and edits BCD elements natively (`RegLoadKeyW` on Windows / `libhivex` on Linux). |
+| **`src/win_diskpart.h`** | `diskpart.exe`, `format.com`, `dism.exe` | Dynamically loads stock OS `virtdisk.dll` (`CreateVirtualDisk`/`AttachVirtualDisk`/`DetachVirtualDisk`), partitions via `IOCTL_DISK_CREATE_DISK` + `IOCTL_DISK_SET_DRIVE_LAYOUT_EX`, discovers PnP volumes (`FindFirstVolumeW`), dynamically allocates unused drive letters (`SetVolumeMountPointW`), formats NTFS/FAT32 via `fmifs.dll!FormatEx`, and applies WIM images natively with live progress via `wimgapi.dll`. Also provides a raw-image `diskpart` script engine on Linux & Windows. |
+| **`src/gpt_mbr.h`** | `sgdisk`, `bootsect.exe`, `dd`, `truncate` | Pure C++ Protective MBR + Primary/Backup GPT writer/reader (IEEE 802.3 CRC32), Legacy MBR partition writer, and authentic 440-byte NT6 x86 LBA+CHS MBR bootstrap + NTFS/FAT32 VBR updater (`bootsect /nt60`). |
+| **`src/fat32_fs.h`** | `mkfs.vfat`, `mmd`, `mcopy` | Pure C++ FAT32 formatter (BPB, FSInfo, dual FATs, cluster count ≥ 65,525 per UEFI spec) and VFAT Long-File-Name directory/file writer & reader. Verified live in QEMU OVMF UEFI booting a 100% C++-built GPT + FAT32 + scratch-synthesized `regf` BCD disk straight to the desktop. |
+
+---
+
+## 6. Quick Start & Building from Source
 
 ### Download Precompiled Binaries
 Grab the latest portable ZIP or standalone executables from [GitHub Releases](https://github.com/testednation/WinPE11DiskPatcher/releases/latest) (`WinPE11DiskPatcher.exe` x64, `WinPE11DiskPatcher32.exe` x86, `WinPEPersistSvc.exe` x64/x86, `winpe11-patcher-linux`, and `SHA256SUMS.txt`).
 
 ### Windows GUI
 1. Extract your WinPE 7–11 ISO (e.g. **HBCD_PE**, **WinPE 11 by Xemom1**, **Sergei Strelec**, or **ADK**) to a folder.
-2. Run **`WinPE11DiskPatcher.exe`** as Administrator, select `sources\boot.wim` (or `SSTR\strelec*.wim`), click **Analyze WIM**, pick your target NTFS partition or VHDX path, and click **Install & Patch to Disk**.
+2. Run **`WinPE11DiskPatcher.exe`** as Administrator, select `sources\boot.wim` (or `SSTR\strelec*.wim` / `W8PE\64.wim`), click **Analyze WIM**, pick your target NTFS partition or VHDX path, and click **Install & Patch to Disk**.
 
-### CLI (Windows & Linux)
+### CLI & Built-In Boot Utilities (Windows & Linux)
 ```bash
 # Inspect any WinPE 7-11 WIM/ESD (HBCD_PE, Sergei Strelec, Xemom1, ADK, Win7PE SE)
 WinPE11DiskPatcher.exe --inspect D:\HBCD_PE_x64\sources\boot.wim
@@ -137,8 +150,24 @@ WinPE11DiskPatcher.exe --inspect D:\HBCD_PE_x64\sources\boot.wim
 WinPE11DiskPatcher.exe --patch E:\
 ./winpe11-patcher-linux --patch-dir /path/to/winpe_root
 
-# Build a complete UEFI-bootable GPT raw disk image directly on Linux (zero root)
+# Build a complete UEFI-bootable GPT raw disk image directly on Linux (pure C++ GPT+FAT32+BCD, zero root)
 ./winpe11-patcher-linux --build-disk /path/to/HBCD_PE/sources/boot.wim hbcd_persistent.img 9216
+
+# Built-in C++ bcdboot, bcdedit, diskpart, bootsect, mkfat32 & wimgapi WIM apply:
+WinPE11DiskPatcher.exe --bcdboot E:\Windows /s W: /f ALL
+WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /enum all
+WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /set {default} winpe yes
+WinPE11DiskPatcher.exe --diskpart -c "list disk; list volume"
+WinPE11DiskPatcher.exe --bootsect /nt60 E: /mbr
+WinPE11DiskPatcher.exe --apply-wim D:\sources\boot.wim 1 E:\
+
+# Linux native C++ boot/disk utility subcommands:
+./winpe11-patcher-linux --bcdedit /createstore /tmp/BCD
+./winpe11-patcher-linux --bcdboot /tmp/BCD <disk-guid> <esp-guid> <os-guid> UEFI "Persistent WinPE"
+./winpe11-patcher-linux --bcdedit /store /tmp/BCD /enum all
+./winpe11-patcher-linux --diskpart -c 'create vdisk file="/tmp/d.img" maximum=128; convert gpt; create partition efi size=64; format quick fs=fat32 label="ESP"; create partition primary; list disk'
+./winpe11-patcher-linux --mkfat32 /tmp/esp.img 100 ESP
+./winpe11-patcher-linux --bootsect /nt60 /tmp/d.img /mbr
 
 # Inside booted WinPE: manual commit or persistent reboot/shutdown
 WinPEPersistSvc.exe --save

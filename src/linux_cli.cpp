@@ -15,6 +15,11 @@
 #include <vector>
 #include "patcher_core.h"
 #include "embedded_persist_svc.h"
+#include "gpt_mbr.h"
+#include "fat32_fs.h"
+#include "regf_hive.h"
+#include "bcd_utils.h"
+#include "win_diskpart.h"
 
 namespace winpe {
 
@@ -131,47 +136,11 @@ static std::string ReadHiveSz(const std::string& hivePath, const std::string& ke
     return res;
 }
 
-static bool PatchHiveDword(const std::string& hivePath, const std::string& keyPath,
-                           const std::string& valName, uint32_t d) {
-    return PatchHiveValue(hivePath, keyPath, valName, hive_t_REG_DWORD, (const uint8_t*)&d, 4);
-}
-
 static bool PatchHiveSz(const std::string& hivePath, const std::string& keyPath,
                         const std::string& valName, const std::string& s) {
     std::vector<uint8_t> u16((s.size() + 1) * 2, 0);
     for (size_t i = 0; i < s.size(); i++) u16[i * 2] = (uint8_t)s[i];
     return PatchHiveValue(hivePath, keyPath, valName, hive_t_REG_SZ, u16.data(), u16.size());
-}
-
-static bool PatchHiveMultiSz(const std::string& hivePath, const std::string& keyPath,
-                             const std::string& valName, const std::string& s) {
-    std::vector<uint8_t> u16((s.size() + 2) * 2, 0);
-    for (size_t i = 0; i < s.size(); i++) u16[i * 2] = (uint8_t)s[i];
-    return PatchHiveValue(hivePath, keyPath, valName, hive_t_REG_MULTI_SZ, u16.data(), u16.size());
-}
-
-static bool ParseUuidLe(const char* hexGuid, uint8_t out[16]) {
-    unsigned int d1, d2, d3, b[8];
-    if (sscanf(hexGuid, "%8x-%4x-%4x-%2x%2x-%2x%2x%2x%2x%2x%2x",
-               &d1, &d2, &d3, &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) != 11)
-        return false;
-    memcpy(out + 0, &d1, 4);
-    uint16_t w2 = (uint16_t)d2, w3 = (uint16_t)d3;
-    memcpy(out + 4, &w2, 2);
-    memcpy(out + 6, &w3, 2);
-    for (int i = 0; i < 8; i++) out[8 + i] = (uint8_t)b[i];
-    return true;
-}
-
-static std::vector<uint8_t> BuildGptBcdDevice(const char* diskGuid, const char* partGuid) {
-    std::vector<uint8_t> buf(88, 0);
-    uint32_t type = 6;
-    uint64_t sz = 0x48;
-    memcpy(buf.data() + 16, &type, 4);
-    memcpy(buf.data() + 24, &sz, 8);
-    ParseUuidLe(partGuid, buf.data() + 32);
-    ParseUuidLe(diskGuid, buf.data() + 56);
-    return buf;
 }
 
 static void ScanCompanionItemsPosix(const std::string& isoRoot, DetectedWinPeProfile& prof) {
@@ -554,7 +523,7 @@ PatchResult ExecuteInstallAndPatch(
         return res;
     }
 
-    // 2. Locate BCD-Template (inside WIM first, else ISO BCD fallback for slim WinPEs like Xemom1)
+    // 2. Locate BCD-Template (inside WIM -> ISO fallback -> or synthesize fresh regf hive in pure C++!)
     bool hasBcd = (RunSh("ntfscat '" + osImg + "' /Windows/System32/config/BCD-Template > '" + bcdFile + "' 2>/dev/null", onLog) == 0 &&
                    FileExists(bcdFile));
     if (hasBcd) { struct stat st; if (stat(bcdFile.c_str(), &st) != 0 || st.st_size < 4096) hasBcd = false; }
@@ -575,8 +544,8 @@ PatchResult ExecuteInstallAndPatch(
         }
     }
     if (!hasBcd) {
-        res.summary = "Could not locate BCD-Template inside WIM or ISO root";
-        return res;
+        unlink(bcdFile.c_str()); // PopulateFlatBootBcdStore will synthesize a clean regf BCD hive from scratch!
+        log("[INFO] No BCD-Template found; synthesizing fresh BCD regf hive natively in C++");
     }
 
     // 3. Detect actual winload.efi path (\Windows\System32\winload.efi vs \Windows\System32\Boot\winload.efi)
@@ -587,62 +556,69 @@ PatchResult ExecuteInstallAndPatch(
         log("[OK] Detected OS loader at " + winloadPath);
     }
 
-    const char* diskGuid = "11223344-5566-7788-99aa-bbccddeeff01";
-    const char* espGuid  = "22334455-6677-8899-aabb-ccddeeff0001";
-    const char* osGuid   = "33445566-7788-99aa-bbcc-ddeeff000002";
-    auto espBytes = BuildGptBcdDevice(diskGuid, espGuid);
-    auto osBytes  = BuildGptBcdDevice(diskGuid, osGuid);
-    uint8_t winpeByte = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit) ? 1 : 0;
-    uint8_t oneByte = 1;
-    uint64_t zeroTimeout = 0;
-    const std::string osLoaderGuid = "{7619dcc9-fafe-11d9-b411-000476eba25f}";
-    const std::string bootMgrGuid  = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}";
-    std::string desc = (prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)";
+    const std::string diskGuid = "11223344-5566-7788-99aa-bbccddeeff01";
+    const std::string espGuid  = "22334455-6677-8899-aabb-ccddeeff0001";
+    const std::string osGuid   = "33445566-7788-99aa-bbcc-ddeeff000002";
 
-    std::string mgr = "Objects\\" + bootMgrGuid + "\\Elements";
-    PatchHiveValue(bcdFile, mgr + "\\11000001", "Element", hive_t_REG_BINARY, espBytes.data(), espBytes.size());
-    PatchHiveSz(bcdFile, mgr + "\\12000002", "Element", "\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
-    PatchHiveSz(bcdFile, mgr + "\\23000003", "Element", osLoaderGuid);
-    PatchHiveMultiSz(bcdFile, mgr + "\\24000001", "Element", osLoaderGuid);
-    PatchHiveValue(bcdFile, mgr + "\\25000004", "Element", hive_t_REG_BINARY, (const uint8_t*)&zeroTimeout, 8);
+    bootutil::FlatBootBcdConfig bcdCfg;
+    bcdCfg.bcdFilePath        = bcdFile;
+    bcdCfg.espLocator         = { true, true, diskGuid, espGuid, 0, 0 };
+    bcdCfg.osLocator          = { true, true, diskGuid, osGuid,  0, 0 };
+    bcdCfg.isUefi             = true;
+    bcdCfg.winloadPath        = winloadPath;
+    bcdCfg.description        = (prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)";
+    bcdCfg.winpeMode          = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit);
+    bcdCfg.detectHal          = true;
+    bcdCfg.noIntegrityChecks  = true;
+    bcdCfg.testSigning        = true;
+    bcdCfg.timeoutSec         = 0;
+    if (!bootutil::PopulateFlatBootBcdStore(bcdCfg, onLog)) {
+        res.summary = "Failed to populate native Flat-Boot BCD store";
+        return res;
+    }
 
-    std::string objRoot = "Objects\\" + osLoaderGuid;
-    PatchHiveDword(bcdFile, objRoot + "\\Description", "Type", 0x10200003u);
-    std::string obj = objRoot + "\\Elements";
-    PatchHiveValue(bcdFile, obj + "\\11000001", "Element", hive_t_REG_BINARY, osBytes.data(), osBytes.size());
-    PatchHiveValue(bcdFile, obj + "\\21000001", "Element", hive_t_REG_BINARY, osBytes.data(), osBytes.size());
-    PatchHiveSz(bcdFile, obj + "\\12000002", "Element", winloadPath);
-    PatchHiveSz(bcdFile, obj + "\\12000004", "Element", desc);
-    PatchHiveMultiSz(bcdFile, obj + "\\14000006", "Element", "{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}");
-    PatchHiveSz(bcdFile, obj + "\\22000002", "Element", "\\Windows");
-    PatchHiveValue(bcdFile, obj + "\\16000048", "Element", hive_t_REG_BINARY, &oneByte, 1);
-    PatchHiveValue(bcdFile, obj + "\\16000049", "Element", hive_t_REG_BINARY, &oneByte, 1);
-    PatchHiveValue(bcdFile, obj + "\\26000010", "Element", hive_t_REG_BINARY, &oneByte, 1);
-    PatchHiveValue(bcdFile, obj + "\\26000022", "Element", hive_t_REG_BINARY, &winpeByte, 1);
+    // 4. Build FAT32 ESP image natively in pure C++ (zero mkfs.vfat / mmd / mcopy / truncate!)
+    prog(88, "Building FAT32 ESP & assembling GPT disk natively in C++...");
+    const uint64_t espSectors = (uint64_t)espMb * 2048ULL;
+    const uint64_t osSectors  = (uint64_t)osMb  * 2048ULL;
+    const uint64_t espStart   = 2048ULL;
+    const uint64_t espEnd     = espStart + espSectors - 1ULL;
+    const uint64_t osStart    = espEnd + 1ULL;
+    const uint64_t osEnd      = osStart + osSectors - 1ULL;
+    const uint64_t totalSectors = osEnd + 2048ULL;
 
-    prog(88, "Building FAT32 ESP & assembling GPT disk image...");
-    RunSh("truncate -s " + std::to_string(espMb) + "M '" + espImg + "' && mkfs.vfat -F 32 -n ESP '" + espImg + "' >/dev/null", onLog);
-    RunSh("mmd -i '" + espImg + "' ::/EFI ::/EFI/Boot ::/EFI/Microsoft ::/EFI/Microsoft/Boot", onLog);
-    const char* bootEfiName = (prof.archCode == 0) ? "::/EFI/Boot/bootia32.efi" : "::/EFI/Boot/bootx64.efi";
-    RunSh(std::string("mcopy -i '") + espImg + "' '" + bootmgfw + "' " + bootEfiName, onLog);
-    RunSh("mcopy -i '" + espImg + "' '" + bootmgfw + "' ::/EFI/Microsoft/Boot/bootmgfw.efi", onLog);
-    RunSh("mcopy -i '" + espImg + "' '" + bcdFile + "' ::/EFI/Microsoft/Boot/BCD", onLog);
+    {
+        bootutil::Fat32Volume espFat;
+        if (!espFat.FormatImageFile(espImg, espSectors, "ESP")) {
+            res.summary = "Pure C++ FAT32 ESP formatter failed";
+            return res;
+        }
+        const char* bootEfiPath = (prof.archCode == 0) ? "/EFI/Boot/bootia32.efi" : "/EFI/Boot/bootx64.efi";
+        if (!espFat.MkdirP("/EFI/Boot") ||
+            !espFat.MkdirP("/EFI/Microsoft/Boot") ||
+            !espFat.CopyHostFile(bootmgfw, bootEfiPath) ||
+            !espFat.CopyHostFile(bootmgfw, "/EFI/Microsoft/Boot/bootmgfw.efi") ||
+            !espFat.CopyHostFile(bcdFile,  "/EFI/Microsoft/Boot/BCD")) {
+            res.summary = "Pure C++ FAT32 ESP file injection failed";
+            return res;
+        }
+        espFat.Close();
+        log("[OK] Pure C++ Fat32Volume formatted ESP (" + std::to_string(espMb) + " MB) and wrote bootmgfw.efi + " + std::string(bootEfiPath) + " + BCD");
+    }
 
-    int totalMb = 1 + espMb + osMb + 2;
-    long espStart = 2048;
-    long espEnd   = espStart + (long)espMb * 2048 - 1;
-    long osStart  = espEnd + 1;
-    long osEnd    = osStart + (long)osMb * 2048 - 1;
-
-    RunSh("truncate -s " + std::to_string(totalMb) + "M '" + opts.targetPath + "'", onLog);
-    RunSh("sgdisk -Z '" + opts.targetPath + "' >/dev/null", onLog);
-    RunSh("sgdisk -U '" + std::string(diskGuid) + "' '" + opts.targetPath + "' >/dev/null", onLog);
-    RunSh("sgdisk -n 1:" + std::to_string(espStart) + ":" + std::to_string(espEnd) +
-          " -t 1:EF00 -u 1:'" + std::string(espGuid) + "' -c 1:ESP '" + opts.targetPath + "' >/dev/null", onLog);
-    RunSh("sgdisk -n 2:" + std::to_string(osStart) + ":" + std::to_string(osEnd) +
-          " -t 2:0700 -u 2:'" + std::string(osGuid) + "' -c 2:WinPEDisk '" + opts.targetPath + "' >/dev/null", onLog);
-    RunSh("dd if='" + espImg + "' of='" + opts.targetPath + "' bs=512 seek=" + std::to_string(espStart) + " conv=notrunc status=none", onLog);
-    RunSh("dd if='" + osImg + "' of='" + opts.targetPath + "' bs=512 seek=" + std::to_string(osStart) + " conv=notrunc status=none", onLog);
+    // 5. Write Protective MBR + Primary/Backup GPT + partition images natively in pure C++ (zero sgdisk / dd!)
+    std::vector<bootutil::GptPartSpec> parts = {
+        { bootutil::kGuidTypeEfiSystem, espGuid, espStart, espEnd, 0, "ESP" },
+        { bootutil::kGuidTypeBasicData, osGuid,  osStart,  osEnd,  0, "WinPEDisk" }
+    };
+    if (!bootutil::CreateRawDiskFile(opts.targetPath, totalSectors * 512ULL) ||
+        !bootutil::WriteGptToFile(opts.targetPath, totalSectors, diskGuid, parts) ||
+        !bootutil::CopyImageIntoDiskAtLba(espImg, opts.targetPath, espStart) ||
+        !bootutil::CopyImageIntoDiskAtLba(osImg,  opts.targetPath, osStart)) {
+        res.summary = "Pure C++ GPT disk assembly failed";
+        return res;
+    }
+    log("[OK] Pure C++ WriteGptToFile assembled GPT disk image (" + std::to_string(totalSectors / 2048ULL) + " MB, CRC32 verified)");
     RunSh("rm -rf '" + workDir + "'", onLog);
 
     res.success = true;
@@ -653,9 +629,109 @@ PatchResult ExecuteInstallAndPatch(
 
 } // namespace winpe
 
+static int RunNativeBootUtilSelfTests() {
+    const std::string tmpDir = "/tmp/wpp_selftest_bootutils";
+    if (system(("rm -rf '" + tmpDir + "' && mkdir -p '" + tmpDir + "'").c_str()) != 0) return 1;
+
+    // 1. GPT + Protective MBR + CRC32 round-trip
+    std::string gptImg = tmpDir + "/test_gpt.img";
+    std::vector<winpe::bootutil::GptPartSpec> parts = {
+        { winpe::bootutil::kGuidTypeEfiSystem, "22334455-6677-8899-aabb-ccddeeff0001", 2048, 206847, 0, "ESP" },
+        { winpe::bootutil::kGuidTypeBasicData, "33445566-7788-99aa-bbcc-ddeeff000002", 206848, 260000, 0, "WinPEDisk" }
+    };
+    if (!winpe::bootutil::WriteGptToFile(gptImg, 262144, "11223344-5566-7788-99aa-bbccddeeff01", parts)) {
+        fprintf(stderr, "[FAIL] WriteGptToFile failed\n"); return 1;
+    }
+    auto layout = winpe::bootutil::ReadDiskLayoutFromFile(gptImg);
+    if (!layout.valid || !layout.isGpt || layout.partitions.size() != 2 ||
+        layout.diskGuid != "11223344-5566-7788-99aa-bbccddeeff01" ||
+        layout.partitions[0].name != "ESP" || layout.partitions[1].name != "WinPEDisk") {
+        fprintf(stderr, "[FAIL] ReadDiskLayoutFromFile GPT verification failed\n"); return 1;
+    }
+    printf("[PASS] Pure C++ GPT + Protective MBR + CRC32 round-trip verified\n");
+
+    // 2. MBR + NT60 bootsect round-trip
+    std::string mbrImg = tmpDir + "/test_mbr.img";
+    std::vector<winpe::bootutil::MbrPartSpec> mparts = { { 0x80, 0x07, 2048, 200000 } };
+    if (!winpe::bootutil::WriteMbrToFile(mbrImg, 262144, 0x12345678u, mparts)) {
+        fprintf(stderr, "[FAIL] WriteMbrToFile failed\n"); return 1;
+    }
+    std::string bsLog;
+    if (!winpe::bootutil::ApplyBootsectNt60(mbrImg, true, bsLog)) {
+        fprintf(stderr, "[FAIL] ApplyBootsectNt60 failed: %s\n", bsLog.c_str()); return 1;
+    }
+    auto mlay = winpe::bootutil::ReadDiskLayoutFromFile(mbrImg);
+    if (!mlay.valid || mlay.isGpt || mlay.mbrSignature != 0x12345678u || mlay.partitions.size() != 1 || !mlay.partitions[0].isActive) {
+        fprintf(stderr, "[FAIL] MBR + bootsect layout check failed\n"); return 1;
+    }
+    printf("[PASS] Pure C++ MBR + NT60 bootsect round-trip verified\n");
+
+    // 3. Pure C++ FAT32 formatter + VFAT Long File Names write/read round-trip
+    std::string fatImg = tmpDir + "/test_esp.fat32";
+    winpe::bootutil::Fat32Volume fat;
+    if (!fat.FormatImageFile(fatImg, 80000, "ESP")) {
+        fprintf(stderr, "[FAIL] Fat32Volume::FormatImageFile failed\n"); return 1;
+    }
+    const std::string payload = "MZ_TEST_UEFI_BOOTMGFW_PAYLOAD_0123456789_LONG_FILENAME_OK";
+    if (!fat.MkdirP("/EFI/Microsoft/Boot") || !fat.MkdirP("/EFI/Boot") ||
+        !fat.WriteFile("/EFI/Microsoft/Boot/bootmgfw.efi", (const uint8_t*)payload.data(), payload.size()) ||
+        !fat.WriteFile("/EFI/Boot/bootx64.efi", (const uint8_t*)payload.data(), payload.size())) {
+        fprintf(stderr, "[FAIL] Fat32Volume write failed\n"); return 1;
+    }
+    fat.Close();
+    winpe::bootutil::Fat32Volume fatR;
+    std::vector<uint8_t> readBack;
+    if (!fatR.OpenExisting(fatImg) || !fatR.ReadFile("/EFI/Microsoft/Boot/bootmgfw.efi", readBack) ||
+        std::string(readBack.begin(), readBack.end()) != payload) {
+        fprintf(stderr, "[FAIL] Fat32Volume LFN read-back mismatch\n"); return 1;
+    }
+    fatR.Close();
+    printf("[PASS] Pure C++ FAT32 + VFAT LFN (/EFI/Microsoft/Boot/bootmgfw.efi) verified\n");
+
+    // 4. Pure C++ regf BCD synthesis + PopulateFlatBootBcdStore + RunNativeBcdEdit round-trip
+    std::string bcdPath = tmpDir + "/BCD";
+    winpe::bootutil::FlatBootBcdConfig bcfg;
+    bcfg.bcdFilePath = bcdPath;
+    bcfg.espLocator  = { true, true, "11223344-5566-7788-99aa-bbccddeeff01", "22334455-6677-8899-aabb-ccddeeff0001", 0, 0 };
+    bcfg.osLocator   = { true, true, "11223344-5566-7788-99aa-bbccddeeff01", "33445566-7788-99aa-bbcc-ddeeff000002", 0, 0 };
+    bcfg.description = "SelfTest Persistent WinPE";
+    if (!winpe::bootutil::PopulateFlatBootBcdStore(bcfg, nullptr)) {
+        fprintf(stderr, "[FAIL] PopulateFlatBootBcdStore on synthesized regf failed\n"); return 1;
+    }
+    std::string enumOut;
+    if (winpe::bootutil::RunNativeBcdEdit({ "/store", bcdPath, "/set", "{default}", "timeout", "5" }, nullptr) != 0 ||
+        winpe::bootutil::RunNativeBcdEdit({ "/store", bcdPath, "/enum", "all" }, [&](const std::string& s) { enumOut += s; }) != 0 ||
+        enumOut.find("SelfTest Persistent WinPE") == std::string::npos ||
+        enumOut.find("winpe") == std::string::npos) {
+        fprintf(stderr, "[FAIL] RunNativeBcdEdit verification failed\n"); return 1;
+    }
+    printf("[PASS] Pure C++ regf BCD synthesis + bcdboot/bcdedit round-trip verified\n");
+
+    // 5. Pure C++ diskpart script engine test
+    std::string dpImg = tmpDir + "/test_dp.img";
+    std::vector<std::string> dpScript = {
+        "create vdisk file=\"" + dpImg + "\" maximum=64",
+        "convert gpt",
+        "create partition efi size=40",
+        "format quick fs=fat32 label=\"ESP\"",
+        "create partition primary"
+    };
+    if (winpe::bootutil::RunNativeDiskpart(dpScript, nullptr) != 0) {
+        fprintf(stderr, "[FAIL] RunNativeDiskpart script failed\n"); return 1;
+    }
+    auto dpLay = winpe::bootutil::ReadDiskLayoutFromFile(dpImg);
+    if (!dpLay.valid || !dpLay.isGpt || dpLay.partitions.size() != 2) {
+        fprintf(stderr, "[FAIL] RunNativeDiskpart GPT output invalid\n"); return 1;
+    }
+    printf("[PASS] Pure C++ diskpart script engine verified (GPT + FAT32 ESP)\n");
+
+    if (system(("rm -rf '" + tmpDir + "'").c_str()) != 0) {}
+    return 0;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
-        printf("WinPE Disk Patcher (Linux CLI) v%s — WinPE 7-11 / HBCD_PE / Strelec / Xemom1 / XPE\n"
+        printf("WinPE Disk Patcher (Linux CLI) v%s — WinPE 7-11 + Native C++ Boot/Disk Utils\n"
                "Usage:\n"
                "  %s --version\n"
                "  %s --self-test\n"
@@ -663,13 +739,20 @@ int main(int argc, char** argv) {
                "  %s --detect <boot.wim_or_dir>\n"
                "  %s --patch-dir <extracted_winpe_dir>\n"
                "  %s --audit <extracted_winpe_dir>\n"
-               "  %s --build-disk <boot.wim> <out_disk.img> [size_mb]\n",
-               WPP_VERSION_STR, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+               "  %s --build-disk <boot.wim> <out_disk.img> [size_mb]\n"
+               "Native C++ Boot & Disk Utilities:\n"
+               "  %s --bcdedit [/createstore <bcd> | /store <bcd> /enum|/set|/deletevalue|/create|/delete|/default|/timeout]\n"
+               "  %s --bcdboot <bcd_out> <disk_guid> <esp_guid> <os_guid> [UEFI|BIOS] [desc]\n"
+               "  %s --diskpart [/s <script.txt> | -c \"cmd1;cmd2;...\"]\n"
+               "  %s --bootsect [/nt60] <disk_or_vol_img> [/mbr]\n"
+               "  %s --mkfat32 <out_esp.img> <size_mb> [label]\n",
+               WPP_VERSION_STR, argv[0], argv[0], argv[0], argv[0], argv[0], argv[0],
+               argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 0;
     }
     std::string cmd = argv[1];
     if (cmd == "--version") {
-        printf("WinPE11DiskPatcher %s (Linux CLI, WinPE 7-11)\n", WPP_VERSION_STR);
+        printf("WinPE11DiskPatcher %s (Linux CLI, WinPE 7-11, Native C++ Boot/Disk Utils)\n", WPP_VERSION_STR);
         return 0;
     }
     if (cmd == "--self-test") {
@@ -709,8 +792,73 @@ int main(int argc, char** argv) {
         std::string why = winpe::BuildSmallSizeExplanation(nullptr, nullptr);
         if (why.find("255.2 MB") == std::string::npos || why.find("HBCD_PE") == std::string::npos) return 1;
         printf("[PASS] Size & compatibility analyzer (%zu bytes)\n", why.size());
+
+        if (RunNativeBootUtilSelfTests() != 0) return 1;
         printf("ALL SELF-TESTS PASSED.\n");
         return 0;
+    }
+    if (cmd == "--bcdedit") {
+        std::vector<std::string> sub;
+        for (int i = 2; i < argc; ++i) sub.push_back(argv[i]);
+        return winpe::bootutil::RunNativeBcdEdit(sub, [](const std::string& l) { printf("%s\n", l.c_str()); });
+    }
+    if (cmd == "--bcdboot" && argc >= 6) {
+        winpe::bootutil::FlatBootBcdConfig cfg;
+        cfg.bcdFilePath = argv[2];
+        cfg.espLocator  = { true, true, argv[3], argv[4], 0, 0 };
+        cfg.osLocator   = { true, true, argv[3], argv[5], 0, 0 };
+        if (argc >= 7 && winpe::ToLowerAscii(argv[6]) == "bios") {
+            cfg.isUefi = false;
+            cfg.winloadPath = "\\Windows\\System32\\winload.exe";
+        }
+        if (argc >= 8) cfg.description = argv[7];
+        bool ok = winpe::bootutil::PopulateFlatBootBcdStore(cfg, [](const std::string& l) { printf("%s\n", l.c_str()); });
+        return ok ? 0 : 1;
+    }
+    if (cmd == "--diskpart") {
+        std::vector<std::string> lines;
+        for (int i = 2; i < argc; ++i) {
+            std::string a = argv[i];
+            if ((a == "/s" || a == "-s") && i + 1 < argc) {
+                FILE* sf = fopen(argv[++i], "r");
+                if (!sf) { fprintf(stderr, "[ERR] Cannot open script: %s\n", argv[i]); return 1; }
+                char buf[512];
+                while (fgets(buf, sizeof(buf), sf)) lines.push_back(buf);
+                fclose(sf);
+            } else if ((a == "-c" || a == "/c") && i + 1 < argc) {
+                std::string s = argv[++i], cur;
+                for (char ch : s) {
+                    if (ch == ';' || ch == '\n') { if (!cur.empty()) { lines.push_back(cur); cur.clear(); } }
+                    else cur.push_back(ch);
+                }
+                if (!cur.empty()) lines.push_back(cur);
+            }
+        }
+        return winpe::bootutil::RunNativeDiskpart(lines, [](const std::string& l) { printf("%s\n", l.c_str()); });
+    }
+    if (cmd == "--bootsect" && argc >= 3) {
+        std::string target;
+        bool mbr = false;
+        for (int i = 2; i < argc; ++i) {
+            std::string lo = winpe::ToLowerAscii(argv[i]);
+            if (lo == "/mbr" || lo == "--mbr") mbr = true;
+            else if (lo == "/nt60" || lo == "/nt52") continue;
+            else target = argv[i];
+        }
+        std::string out;
+        bool ok = winpe::bootutil::ApplyBootsectNt60(target, mbr, out);
+        printf("%s\n", out.c_str());
+        return ok ? 0 : 1;
+    }
+    if (cmd == "--mkfat32" && argc >= 4) {
+        std::string outImg = argv[2];
+        uint64_t mb = (uint64_t)std::max(34, atoi(argv[3]));
+        std::string lab = (argc >= 5) ? argv[4] : "ESP";
+        winpe::bootutil::Fat32Volume fat;
+        bool ok = fat.FormatImageFile(outImg, mb * 2048ULL, lab);
+        printf("%s\n", ok ? ("[OK] Formatted FAT32 image " + outImg + " (" + std::to_string(mb) + " MB, label=" + lab + ")").c_str()
+                          : "[ERR] FAT32 format failed");
+        return ok ? 0 : 1;
     }
     if (cmd == "--inspect" && argc >= 3) {
         auto info = winpe::ParseWimFile(argv[2]);

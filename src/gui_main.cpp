@@ -17,6 +17,11 @@
 #include <vector>
 #include "patcher_core.h"
 #include "embedded_persist_svc.h"
+#include "gpt_mbr.h"
+#include "fat32_fs.h"
+#include "regf_hive.h"
+#include "bcd_utils.h"
+#include "win_diskpart.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
@@ -636,6 +641,57 @@ static int RunSelfTest() {
         return 1;
     }
     printf("[PASS] Size & compatibility analyzer ready (%zu chars)\n", why.size());
+
+    // 5. Verify pure C++ boot/disk utility modules (GPT CRC32, FAT32 VFAT LFN, regf BCD hive, BCD device encoding)
+    {
+        auto bcdBytes = winpe::bootutil::BuildEmptyBcdHiveBytes();
+        if (bcdBytes.size() != 8192 || memcmp(bcdBytes.data(), "regf", 4) != 0 || memcmp(bcdBytes.data() + 4096, "hbin", 4) != 0) {
+            printf("[FAIL] Pure C++ regf BCD hive builder header mismatch\n");
+            return 1;
+        }
+        auto gptDev = winpe::bootutil::BuildGptBcdDevice("11223344-5566-7788-99aa-bbccddeeff01", "22334455-6677-8899-aabb-ccddeeff0001");
+        auto mbrDev = winpe::bootutil::BuildMbrBcdDevice(0x12345678u, 1048576ULL);
+        if (gptDev.size() != 88 || mbrDev.size() != 88 ||
+            winpe::bootutil::DescribeBcdDeviceBytes(gptDev.data(), gptDev.size()).find("11223344") == std::string::npos ||
+            winpe::bootutil::DescribeBcdDeviceBytes(mbrDev.data(), mbrDev.size()).find("12345678") == std::string::npos) {
+            printf("[FAIL] BCD GPT/MBR device binary encoder mismatch\n");
+            return 1;
+        }
+        wchar_t tmpDirW[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmpDirW);
+        std::string tmpBase = WToUtf8(tmpDirW) + "wpp_win_selftest_";
+        std::string gptFile = tmpBase + "gpt.img";
+        std::vector<winpe::bootutil::GptPartSpec> parts = {
+            { winpe::bootutil::kGuidTypeEfiSystem, "22334455-6677-8899-aabb-ccddeeff0001", 2048, 84047, 0, "ESP" },
+            { winpe::bootutil::kGuidTypeBasicData, "33445566-7788-99aa-bbcc-ddeeff000002", 84048, 120000, 0, "WinPEDisk" }
+        };
+        bool gptOk = winpe::bootutil::WriteGptToFile(gptFile, 131072, "11223344-5566-7788-99aa-bbccddeeff01", parts);
+        auto lay = winpe::bootutil::ReadDiskLayoutFromFile(gptFile);
+        DeleteFileA(gptFile.c_str());
+        if (!gptOk || !lay.valid || !lay.isGpt || lay.partitions.size() != 2 || lay.partitions[0].name != "ESP") {
+            printf("[FAIL] Pure C++ GPT + CRC32 round-trip failed on Windows\n");
+            return 1;
+        }
+        std::string fatFile = tmpBase + "esp.fat32";
+        winpe::bootutil::Fat32Volume fat;
+        const std::string payload = "MZ_WIN32_FAT32_LFN_TEST";
+        std::vector<uint8_t> rb;
+        bool fatOk = fat.FormatImageFile(fatFile, 70000, "ESP") &&
+                     fat.MkdirP("/EFI/Microsoft/Boot") &&
+                     fat.WriteFile("/EFI/Microsoft/Boot/bootmgfw.efi", (const uint8_t*)payload.data(), payload.size());
+        fat.Close();
+        winpe::bootutil::Fat32Volume fatR;
+        fatOk = fatOk && fatR.OpenExisting(fatFile) && fatR.ReadFile("/EFI/Microsoft/Boot/bootmgfw.efi", rb) &&
+                std::string(rb.begin(), rb.end()) == payload;
+        fatR.Close();
+        DeleteFileA(fatFile.c_str());
+        if (!fatOk) {
+            printf("[FAIL] Pure C++ FAT32 + VFAT LFN round-trip failed on Windows\n");
+            return 1;
+        }
+        printf("[PASS] Pure C++ boot/disk utils verified (GPT/MBR, FAT32 LFN, regf BCD, BCD device encoders)\n");
+    }
+
     printf("ALL SELF-TESTS PASSED.\n");
     return 0;
 }
@@ -658,6 +714,90 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             int rc = RunSelfTest();
             if (argv) LocalFree(argv);
             return rc;
+        } else if (_wcsicmp(argv[i], L"--bcdedit") == 0) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            std::vector<std::string> sub;
+            for (int j = i + 1; j < argc; ++j) sub.push_back(WToUtf8(argv[j]));
+            int rc = winpe::bootutil::RunNativeBcdEdit(sub, [](const std::string& l) { printf("%s\n", l.c_str()); });
+            if (argv) LocalFree(argv);
+            return rc;
+        } else if (_wcsicmp(argv[i], L"--bcdboot") == 0 && i + 1 < argc) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            winpe::bootutil::NativeBcdBootOptions bopt;
+            bopt.winDir = argv[i + 1];
+            for (int j = i + 2; j < argc; ++j) {
+                if (_wcsicmp(argv[j], L"/s") == 0 && j + 1 < argc) bopt.espDrive = argv[++j];
+                else if (_wcsicmp(argv[j], L"/f") == 0 && j + 1 < argc) bopt.firmwareMode = WToUtf8(argv[++j]);
+                else if (_wcsicmp(argv[j], L"/l") == 0 && j + 1 < argc) bopt.locale = WToUtf8(argv[++j]);
+                else if (_wcsicmp(argv[j], L"/d") == 0 && j + 1 < argc) bopt.description = WToUtf8(argv[++j]);
+                else if (_wcsicmp(argv[j], L"/iso") == 0 && j + 1 < argc) bopt.isoFallbackRoot = argv[++j];
+            }
+            if (bopt.espDrive.empty() && bopt.winDir.size() >= 2) bopt.espDrive = bopt.winDir.substr(0, 2);
+            bool ok = winpe::bootutil::RunNativeBcdBootWin32(bopt, [](const std::string& l) { printf("%s\n", l.c_str()); });
+            if (argv) LocalFree(argv);
+            return ok ? 0 : 1;
+        } else if (_wcsicmp(argv[i], L"--diskpart") == 0) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            std::vector<std::string> lines;
+            for (int j = i + 1; j < argc; ++j) {
+                if ((_wcsicmp(argv[j], L"/s") == 0 || _wcsicmp(argv[j], L"-s") == 0) && j + 1 < argc) {
+                    FILE* sf = _wfopen(argv[++j], L"r");
+                    if (sf) {
+                        char buf[512];
+                        while (fgets(buf, sizeof(buf), sf)) lines.push_back(buf);
+                        fclose(sf);
+                    }
+                } else if ((_wcsicmp(argv[j], L"-c") == 0 || _wcsicmp(argv[j], L"/c") == 0) && j + 1 < argc) {
+                    std::string s = WToUtf8(argv[++j]), cur;
+                    for (char ch : s) {
+                        if (ch == ';' || ch == '\n') { if (!cur.empty()) { lines.push_back(cur); cur.clear(); } }
+                        else cur.push_back(ch);
+                    }
+                    if (!cur.empty()) lines.push_back(cur);
+                }
+            }
+            if (lines.empty()) lines.push_back("list disk");
+            int rc = winpe::bootutil::RunNativeDiskpart(lines, [](const std::string& l) { printf("%s\n", l.c_str()); });
+            if (argv) LocalFree(argv);
+            return rc;
+        } else if (_wcsicmp(argv[i], L"--bootsect") == 0 && i + 1 < argc) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            std::string target;
+            bool mbr = false;
+            for (int j = i + 1; j < argc; ++j) {
+                std::string lo = winpe::ToLowerAscii(WToUtf8(argv[j]));
+                if (lo == "/mbr" || lo == "--mbr") mbr = true;
+                else if (lo == "/nt60" || lo == "/nt52") continue;
+                else target = WToUtf8(argv[j]);
+            }
+            std::string out;
+            bool ok = winpe::bootutil::ApplyBootsectNt60(target, mbr, out);
+            printf("%s\n", out.c_str());
+            if (argv) LocalFree(argv);
+            return ok ? 0 : 1;
+        } else if (_wcsicmp(argv[i], L"--mkfat32") == 0 && i + 2 < argc) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            std::string outImg = WToUtf8(argv[i + 1]);
+            uint64_t mb = (uint64_t)std::max(34, _wtoi(argv[i + 2]));
+            std::string lab = (i + 3 < argc) ? WToUtf8(argv[i + 3]) : "ESP";
+            winpe::bootutil::Fat32Volume fat;
+            bool ok = fat.FormatImageFile(outImg, mb * 2048ULL, lab);
+            printf("%s\n", ok ? "[OK] Formatted FAT32 image" : "[ERR] FAT32 format failed");
+            if (argv) LocalFree(argv);
+            return ok ? 0 : 1;
+        } else if (_wcsicmp(argv[i], L"--apply-wim") == 0 && i + 3 < argc) {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            freopen("CONOUT$", "w", stdout);
+            bool ok = winpe::bootutil::ApplyWimNativeWin32(
+                argv[i + 1], _wtoi(argv[i + 2]), argv[i + 3],
+                [](const std::string& l) { printf("%s\n", l.c_str()); }, nullptr);
+            if (argv) LocalFree(argv);
+            return ok ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--inspect") == 0 && i + 1 < argc) {
             AttachConsole(ATTACH_PARENT_PROCESS);
             freopen("CONOUT$", "w", stdout);

@@ -12,6 +12,8 @@
 #include <vector>
 #include "patcher_core.h"
 #include "embedded_persist_svc.h"
+#include "bcd_utils.h"
+#include "win_diskpart.h"
 
 namespace winpe {
 
@@ -475,7 +477,8 @@ PatchResult ExecuteInstallAndPatch(
         log("[WARN] CompactOS (/Compact) is unsupported on Windows 7/8/8.1 (Build < 10240) - auto-disabled.");
     }
 
-    // Step 1: If ApplyToPartition or CreateBootVhd, apply WIM first
+    // Step 1: If ApplyToPartition or CreateBootVhd, apply WIM first (native wimgapi.dll / virtdisk.dll / IOCTL_DISK / fmifs.dll)
+    std::wstring vhdEspDrive;
     if (opts.targetMode == InstallTargetMode::ApplyToPartition) {
         if (!FileExistsW(srcPathW)) {
             res.summary = "Source WIM/ESD file not found: " + opts.sourcePath;
@@ -485,73 +488,56 @@ PatchResult ExecuteInstallAndPatch(
         if (!DirExistsW(targetRoot)) {
             CreateDirectoryW(targetRoot.c_str(), NULL);
         }
-        prog(15, "Applying WIM image to target disk via DISM...");
+        prog(15, "Applying WIM image natively via wimgapi.dll...");
         log("Applying WIM image index " + std::to_string(opts.wimIndex) + " -> " + opts.targetPath);
-        wchar_t cmd[2048];
-        _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
-            L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"%s\"",
-            srcPathW.c_str(), opts.wimIndex, targetRoot.c_str());
-        if (useCompact) {
-            wcscat_s(cmd, L" /Compact");
+        bool applied = false;
+        if (!useCompact) {
+            applied = bootutil::ApplyWimNativeWin32(srcPathW, opts.wimIndex, targetRoot, onLog, onProgress, 15, 40);
         }
-        DWORD rc = RunCmdCapture(cmd, onLog);
-        if (rc != 0) {
-            res.summary = "DISM /Apply-Image failed with exit code " + std::to_string(rc);
-            log("[ERROR] " + res.summary);
-            return res;
+        if (!applied) {
+            log(useCompact ? "[INFO] Using dism.exe /Compact for NTFS CompactOS LZX compression..."
+                           : "[WARN] wimgapi.dll apply unavailable; falling back to dism.exe...");
+            wchar_t cmd[2048];
+            _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
+                L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"%s\"",
+                srcPathW.c_str(), opts.wimIndex, targetRoot.c_str());
+            if (useCompact) wcscat_s(cmd, L" /Compact");
+            DWORD rc = RunCmdCapture(cmd, onLog);
+            if (rc != 0) {
+                res.summary = "WIM apply failed (exit code " + std::to_string(rc) + ")";
+                log("[ERROR] " + res.summary);
+                return res;
+            }
         }
         log("[OK] WIM applied cleanly to " + opts.targetPath);
     } else if (opts.targetMode == InstallTargetMode::CreateBootVhd) {
-        prog(10, "Creating VHDX virtual disk via diskpart...");
-        wchar_t tmpScript[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmpScript);
-        wcscat_s(tmpScript, L"wpp_vhd_create.txt");
-        char scriptBuf[2048];
-        if (prof.supportsUefi) {
-            snprintf(scriptBuf, sizeof(scriptBuf),
-                "create vdisk file=\"%s\" maximum=%d type=expandable\r\n"
-                "select vdisk file=\"%s\"\r\n"
-                "attach vdisk\r\n"
-                "convert gpt\r\n"
-                "create partition efi size=100\r\n"
-                "format quick fs=fat32 label=\"ESP\"\r\n"
-                "assign letter=W\r\n"
-                "create partition primary\r\n"
-                "format quick fs=ntfs label=\"WinPEDisk\"\r\n"
-                "assign letter=V\r\n",
-                opts.targetPath.c_str(), opts.vhdSizeMb, opts.targetPath.c_str());
-        } else {
-            // Win7 x86 PE is Legacy BIOS MBR
-            snprintf(scriptBuf, sizeof(scriptBuf),
-                "create vdisk file=\"%s\" maximum=%d type=expandable\r\n"
-                "select vdisk file=\"%s\"\r\n"
-                "attach vdisk\r\n"
-                "convert mbr\r\n"
-                "create partition primary\r\n"
-                "active\r\n"
-                "format quick fs=ntfs label=\"WinPEDisk\"\r\n"
-                "assign letter=V\r\n",
-                opts.targetPath.c_str(), opts.vhdSizeMb, opts.targetPath.c_str());
-        }
-        WriteBytesToFileW(tmpScript, (const uint8_t*)scriptBuf, strlen(scriptBuf));
-        DWORD rc = RunCmdCapture(std::wstring(L"diskpart.exe /s \"") + tmpScript + L"\"", onLog);
-        DeleteFileW(tmpScript);
-        if (rc != 0) {
-            res.summary = "diskpart VHD creation failed (code " + std::to_string(rc) + "). Run as Administrator.";
+        prog(10, "Creating & partitioning VHDX natively (virtdisk.dll + IOCTL_DISK + fmifs.dll)...");
+        auto vhdRes = bootutil::CreateAndMountBootVhdNativeWin32(
+            Utf8ToWide(opts.targetPath), opts.vhdSizeMb, prof.supportsUefi, onLog);
+        if (!vhdRes.success) {
+            res.summary = "Native VHD/VHDX creation failed: " + vhdRes.error;
             log("[ERROR] " + res.summary);
             return res;
         }
-        targetRoot = L"V:\\";
-        prog(25, "Applying WIM image to VHDX partition V:\\...");
-        wchar_t cmd[2048];
-        _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
-            L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"V:\\\"%s",
-            srcPathW.c_str(), opts.wimIndex, useCompact ? L" /Compact" : L"");
-        rc = RunCmdCapture(cmd, onLog);
-        if (rc != 0) {
-            res.summary = "DISM /Apply-Image into VHD failed (code " + std::to_string(rc) + ")";
-            log("[ERROR] " + res.summary);
-            return res;
+        targetRoot  = vhdRes.osDrive;
+        vhdEspDrive = vhdRes.espDrive;
+        prog(25, "Applying WIM image natively to " + WideToUtf8(targetRoot) + "...");
+        bool applied = false;
+        if (!useCompact) {
+            applied = bootutil::ApplyWimNativeWin32(srcPathW, opts.wimIndex, targetRoot, onLog, onProgress, 25, 42);
+        }
+        if (!applied) {
+            wchar_t cmd[2048];
+            _snwprintf_s(cmd, _countof(cmd), _TRUNCATE,
+                L"dism.exe /Apply-Image /ImageFile:\"%s\" /Index:%d /ApplyDir:\"%s\"%s",
+                srcPathW.c_str(), opts.wimIndex, targetRoot.c_str(), useCompact ? L" /Compact" : L"");
+            DWORD rc = RunCmdCapture(cmd, onLog);
+            if (rc != 0) {
+                res.summary = "WIM apply into VHD failed (code " + std::to_string(rc) + ")";
+                log("[ERROR] " + res.summary);
+                bootutil::DetachVhdNativeWin32(Utf8ToWide(opts.targetPath), onLog);
+                return res;
+            }
         }
     }
 
@@ -729,72 +715,25 @@ PatchResult ExecuteInstallAndPatch(
         log("[OK] Cleaned " + std::to_string(removedLogs) + " unused .regtrans-ms transaction logs");
     }
 
-    // Step 5: Configure Flat-Boot UEFI + BIOS BCD
+    // Step 5: Configure Flat-Boot UEFI + BIOS BCD natively in C++ (zero bcdboot.exe / bcdedit.exe spawns!)
     if (opts.configureFlatBcd) {
-        prog(84, "Configuring Flat-Boot UEFI/BIOS bootloader (BCD)...");
-        std::wstring esp = (opts.targetMode == InstallTargetMode::CreateBootVhd && prof.supportsUefi)
-            ? L"W:"
+        prog(84, "Configuring Flat-Boot UEFI/BIOS bootloader natively (C++ bcdboot/bcdedit/bootsect)...");
+        std::wstring esp = (!vhdEspDrive.empty())
+            ? vhdEspDrive.substr(0, 2)
             : (opts.espDrive.empty() ? targetRoot.substr(0, 2) : Utf8ToWide(opts.espDrive).substr(0, 2));
-        std::wstring winDir = JoinPathW(targetRoot, L"Windows");
-        wchar_t bcdCmd[1024];
 
-        const wchar_t* fwFlag = prof.supportsUefi ? L"ALL" : L"BIOS";
-        _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-            L"bcdboot.exe \"%s\" /s %s /f %s", winDir.c_str(), esp.c_str(), fwFlag);
-        DWORD rc = RunCmdCapture(bcdCmd, onLog);
-        if (rc != 0 && prof.supportsUefi) {
-            log("[WARN] bcdboot /f ALL returned " + std::to_string(rc) + "; retrying /f UEFI...");
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdboot.exe \"%s\" /s %s /f UEFI", winDir.c_str(), esp.c_str());
-            rc = RunCmdCapture(bcdCmd, onLog);
-        }
-        if (rc != 0) {
-            log("[WARN] Retrying bcdboot without /f flag (Win7 bcdboot compatibility)...");
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdboot.exe \"%s\" /s %s", winDir.c_str(), esp.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-        }
+        bootutil::NativeBcdBootOptions bopt;
+        bopt.winDir          = JoinPathW(targetRoot, L"Windows");
+        bopt.espDrive        = esp;
+        bopt.isoFallbackRoot = (opts.targetMode != InstallTargetMode::PatchExistingDir) ? FindSourceIsoRootW(srcPathW) : L"";
+        bopt.firmwareMode    = prof.supportsUefi ? "ALL" : "BIOS";
+        bopt.description     = (prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)";
+        bopt.locale          = "en-US";
+        bopt.winpeMode       = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit);
+        bopt.archCode        = prof.archCode;
 
-        std::wstring descW = Utf8ToWide((prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)");
-        const wchar_t* winpeVal = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit) ? L"yes" : L"no";
-
-        std::wstring bcdStore = esp + L"\\EFI\\Microsoft\\Boot\\BCD";
-        if (FileExistsW(bcdStore)) {
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} winpe %s", bcdStore.c_str(), winpeVal);
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", bcdStore.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} nointegritychecks on", bcdStore.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} testsigning on", bcdStore.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", bcdStore.c_str(), descW.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            log("[OK] Configured Flat-Boot UEFI BCD (winpe=" + WideToUtf8(winpeVal) + ", detecthal=yes)");
-        }
-        std::wstring biosBcd = esp + L"\\Boot\\BCD";
-        if (FileExistsW(biosBcd)) {
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} winpe %s", biosBcd.c_str(), winpeVal);
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} detecthal yes", biosBcd.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} nointegritychecks on", biosBcd.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} testsigning on", biosBcd.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            _snwprintf_s(bcdCmd, _countof(bcdCmd), _TRUNCATE,
-                L"bcdedit.exe /store \"%s\" /set {default} description \"%s\"", biosBcd.c_str(), descW.c_str());
-            RunCmdCapture(bcdCmd, onLog);
-            log("[OK] Configured Flat-Boot BIOS BCD");
+        if (!bootutil::RunNativeBcdBootWin32(bopt, onLog)) {
+            log("[WARN] Native C++ bcdboot reported missing boot files on target/ISO/host");
         }
     }
 
@@ -808,15 +747,11 @@ PatchResult ExecuteInstallAndPatch(
     }
 
     if (opts.targetMode == InstallTargetMode::CreateBootVhd) {
-        wchar_t tmpScript[MAX_PATH];
-        GetTempPathW(MAX_PATH, tmpScript);
-        wcscat_s(tmpScript, L"wpp_vhd_detach.txt");
-        char scriptBuf[512];
-        snprintf(scriptBuf, sizeof(scriptBuf), "select vdisk file=\"%s\"\r\ndetach vdisk\r\n", opts.targetPath.c_str());
-        WriteBytesToFileW(tmpScript, (const uint8_t*)scriptBuf, strlen(scriptBuf));
-        RunCmdCapture(std::wstring(L"diskpart.exe /s \"") + tmpScript + L"\"", onLog);
-        DeleteFileW(tmpScript);
-        log("[OK] Detached VHDX cleanly: " + opts.targetPath);
+        if (!vhdEspDrive.empty()) DeleteVolumeMountPointW(vhdEspDrive.c_str());
+        if (!targetRoot.empty())  DeleteVolumeMountPointW(targetRoot.c_str());
+        if (bootutil::DetachVhdNativeWin32(Utf8ToWide(opts.targetPath), onLog)) {
+            log("[OK] Detached VHD/VHDX cleanly (native virtdisk.dll): " + opts.targetPath);
+        }
     }
 
     res.success = true;
