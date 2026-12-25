@@ -98,24 +98,48 @@ enum {
     IDC_WN_EDIT_OEM,
     IDC_WN_BTN_BROWSE_OEM,
     IDC_WN_BTN_RUN,
+    IDC_WN_BTN_BOOTONLY,
+    IDC_WN_CHK_BOOTONLY,
     IDC_WN_BTN_PREVIEW_XML,
     IDC_WN_BTN_CHECK_READY,
 
-    // --- Tab 2: BCD Studio (bcdboot + bcdedit) ---
+    // --- Tab 2: BCD Studio (EasyBCD + BOOTICE + bcdboot + bcdedit) ---
     IDC_BCD_EDIT_WINDIR = 400,
     IDC_BCD_BTN_BROWSE_WIN,
     IDC_BCD_COMBO_ESP,
     IDC_BCD_COMBO_FW,
-    IDC_BCD_EDIT_TITLE,
     IDC_BCD_EDIT_ISO,
     IDC_BCD_BTN_BROWSE_ISO,
     IDC_BCD_CHK_WINPE,
-    IDC_BCD_EDIT_LOCALE,
     IDC_BCD_BTN_DEPLOY,
     IDC_BCD_EDIT_STORE,
     IDC_BCD_BTN_BROWSE_STORE,
+    IDC_BCD_BTN_LOAD_MENU,
     IDC_BCD_BTN_CREATESTORE,
+    IDC_BCD_BTN_BACKUP,
+    IDC_BCD_BTN_RESTORE,
+    IDC_BCD_BTN_UEFI_NVRAM,
+    IDC_BCD_COMBO_ENTRIES,
+    IDC_BCD_BTN_MOVEUP,
+    IDC_BCD_BTN_MOVEDOWN,
+    IDC_BCD_BTN_MENU_DEF,
+    IDC_BCD_BTN_CLONE,
+    IDC_BCD_BTN_REMOVE,
     IDC_BCD_BTN_ENUM,
+    IDC_BCD_COMBO_ADDTYPE,
+    IDC_BCD_EDIT_ADDTGT,
+    IDC_BCD_BTN_BROWSE_ADD,
+    IDC_BCD_EDIT_ADDTITLE,
+    IDC_BCD_BTN_ADDENTRY,
+    IDC_BCD_CHK_LEGACYMENU,
+    IDC_BCD_CHK_FLAG_WINPE,
+    IDC_BCD_CHK_NOINTEG,
+    IDC_BCD_CHK_TESTSIGN,
+    IDC_BCD_CHK_DETECTHAL,
+    IDC_BCD_CHK_SAFEBOOT,
+    IDC_BCD_EDIT_TIMEOUT,
+    IDC_BCD_BTN_APPLYFLAGS,
+    IDC_BCD_BTN_SETTIMEOUT,
     IDC_BCD_COMBO_OBJ,
     IDC_BCD_COMBO_ELEM,
     IDC_BCD_EDIT_VAL,
@@ -123,7 +147,6 @@ enum {
     IDC_BCD_BTN_DELVAL,
     IDC_BCD_BTN_CREATEOBJ,
     IDC_BCD_BTN_SETDEF,
-    IDC_BCD_BTN_SETTIMEOUT,
 
     // --- Tab 3: DiskPart & VHD ---
     IDC_DP_BTN_LIST_DISK = 500,
@@ -190,14 +213,14 @@ static const TabMeta kTabs[5] = {
     },
     {
         L"2. WinNTSetup OS",
-        L"Tip: Green dots = ready! Pick install.wim/esd, drives & Win11 bypasses.",
-        L"Install full Windows 7-11 (install.wim / install.esd) with CompactOS, Win11 TPM/MSA bypasses, auto unattend.xml, drivers & $OEM$.",
+        L"Tip: Green dots = ready! Install full Windows OR check 'Boot Only' to repair bootloaders.",
+        L"Install full Windows 7-11 (install.wim/esd) with CompactOS, Win11 bypasses & unattend.xml — or use Boot-Only mode to install/repair boot files for an existing Windows OS.",
         RGB(5, 150, 105),   RGB(209, 250, 229)
     },
     {
         L"3. BCD Studio",
-        L"Tip: Native C++ bcdboot & bcdedit — deploy UEFI/BIOS boot or edit BCD hives.",
-        L"Visual GUI for built-in C++ bcdboot and bcdedit. Works even inside stripped WinPE with zero external EXEs.",
+        L"Tip: EasyBCD & BOOTICE — reorder menu, add VHDX/WIM, toggle flags & UEFI NVRAM.",
+        L"Full EasyBCD & BOOTICE visual BCD editor + native C++ bcdboot/bcdedit. Manage boot order, add Windows/WinPE/VHDX/WIM entries, backup/restore BCD & inspect UEFI NVRAM.",
         RGB(124, 58, 237),  RGB(237, 233, 254)
     },
     {
@@ -239,6 +262,7 @@ struct AppState {
     winpe::WimInfo wnWim;
     winpe::winnt::ReadinessLights wnLights;
     winpe::winnt::ReadinessLights peLights;
+    std::vector<winpe::bootutil::BcdStore::EntrySummary> bcdEntries;
 };
 
 static AppState g_app;
@@ -363,10 +387,83 @@ static void UpdateReadinessLights(HWND hwnd) {
     std::string wnSrc  = GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_SRC);
     std::string wnBoot = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_BOOT));
     std::string wnInst = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_INSTALL));
-    bool wnVhd = IsChecked(hwnd, IDC_WN_CHK_VHD);
-    g_app.wnLights = winpe::winnt::EvaluateWinNtReadinessWin32(wnSrc, wnBoot, wnInst, wnVhd);
+    bool wnVhd      = IsChecked(hwnd, IDC_WN_CHK_VHD);
+    bool wnBootOnly = IsChecked(hwnd, IDC_WN_CHK_BOOTONLY);
+    g_app.wnLights = winpe::winnt::EvaluateWinNtReadinessWin32(wnSrc, wnBoot, wnInst, wnVhd, wnBootOnly);
 
     InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void SyncBcdFlagsFromSelection(HWND hwnd) {
+    int sel = (int)SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ENTRIES, CB_GETCURSEL, 0, 0);
+    if (sel < 0 || sel >= (int)g_app.bcdEntries.size()) return;
+    const auto& e = g_app.bcdEntries[(size_t)sel];
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_LEGACYMENU, BM_SETCHECK, e.legacyMenu ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_FLAG_WINPE, BM_SETCHECK, e.isWinPe ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_NOINTEG,    BM_SETCHECK, e.noIntegrityChecks ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_TESTSIGN,   BM_SETCHECK, e.testSigning ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_DETECTHAL,  BM_SETCHECK, e.detectHal ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_SAFEBOOT,   BM_SETCHECK, e.safeBoot ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetDlgItemTextW(hwnd, IDC_BCD_COMBO_OBJ, Utf8ToW(e.guid).c_str());
+}
+
+static std::string GetSelectedBcdEntryGuid(HWND hwnd) {
+    int sel = (int)SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ENTRIES, CB_GETCURSEL, 0, 0);
+    if (sel >= 0 && sel < (int)g_app.bcdEntries.size()) return g_app.bcdEntries[(size_t)sel].guid;
+    return "{default}";
+}
+
+static bool RefreshBcdMenuFromStore(HWND hwnd, bool logSummary = true, const std::string& selectGuid = "") {
+    std::string storePath = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+    HWND hEnt = GetDlgItem(hwnd, IDC_BCD_COMBO_ENTRIES);
+    HWND hObj = GetDlgItem(hwnd, IDC_BCD_COMBO_OBJ);
+    if (!hEnt) return false;
+
+    winpe::bootutil::BcdStore bcd;
+    if (!bcd.Open(storePath, false)) {
+        if (logSummary) {
+            SetLogTextW(hwnd, Utf8ToW("[WARN] Could not open BCD store: " + storePath +
+                                      "\r\nTip: Click 'Browse' to open an existing BCD hive, or 'New BCD' to synthesize one from scratch."));
+        }
+        return false;
+    }
+
+    g_app.bcdEntries = bcd.ListBootEntries();
+    uint64_t timeoutSec = bcd.GetTimeoutSec();
+    bcd.Close();
+
+    SendMessageW(hEnt, CB_RESETCONTENT, 0, 0);
+    SendMessageW(hObj, CB_RESETCONTENT, 0, 0);
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{default}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootmgr}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{globalsettings}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootloadersettings}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{ramdiskoptions}");
+
+    int wantIdx = 0;
+    std::string rpt = "=== EasyBCD / BOOTICE Menu Loaded (" + storePath + ") ===\r\n";
+    rpt += "Boot Timeout : " + std::to_string(timeoutSec) + " sec  |  Entries: " + std::to_string(g_app.bcdEntries.size()) + "\r\n\r\n";
+
+    for (size_t i = 0; i < g_app.bcdEntries.size(); ++i) {
+        const auto& e = g_app.bcdEntries[i];
+        std::string label = "[" + std::to_string(i + 1) + "] " +
+                            (e.isDefault ? "* " : "  ") +
+                            e.description + "  [" + e.entryKind + "]";
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)Utf8ToW(label).c_str());
+        SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)Utf8ToW(e.guid).c_str());
+        if (!selectGuid.empty() && e.guid == selectGuid) wantIdx = (int)i;
+        rpt += "  " + label + "\r\n      GUID: " + e.guid + "  |  Device: " + e.deviceDesc + "\r\n";
+    }
+    if (!g_app.bcdEntries.empty()) {
+        SendMessageW(hEnt, CB_SETCURSEL, wantIdx, 0);
+        SyncBcdFlagsFromSelection(hwnd);
+    } else {
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"(Store has no OS entries — use '+ Add Entry' below)");
+        SendMessageW(hEnt, CB_SETCURSEL, 0, 0);
+    }
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_TIMEOUT, Utf8ToW(std::to_string(timeoutSec)).c_str());
+    if (logSummary) SetLogTextW(hwnd, Utf8ToW(rpt));
+    return true;
 }
 
 static void SwitchToTab(HWND hwnd, int tabIdx) {
@@ -505,7 +602,8 @@ static void PaintOwnerDrawButton(const DRAWITEMSTRUCT* dis) {
 
     // Match corner background to parent surface (cool slate outside cards, white inside cards)
     bool onCanvas = (id == IDC_BTN_RUN || id == IDC_BTN_AUDIT || id == IDC_BTN_WHY255 ||
-                     id == IDC_WN_BTN_RUN || id == IDC_WN_BTN_PREVIEW_XML || id == IDC_WN_BTN_CHECK_READY ||
+                     id == IDC_WN_BTN_RUN || id == IDC_WN_BTN_BOOTONLY ||
+                     id == IDC_WN_BTN_PREVIEW_XML || id == IDC_WN_BTN_CHECK_READY ||
                      id == IDC_BTN_CLEAR_LOG);
     Gdiplus::SolidBrush clearBr(onCanvas ? Gdiplus::Color(255, 238, 242, 247) : Gdiplus::Color(255, 255, 255, 255));
     g.FillRectangle(&clearBr, (int)rc.left, (int)rc.top, (int)(rc.right - rc.left), (int)(rc.bottom - rc.top));
@@ -652,6 +750,7 @@ static winpe::winnt::WinNtSetupOptions ReadWinNtOptions(HWND hwnd) {
     o.bootDrive    = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_BOOT));
     o.installDrive = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_WN_COMBO_INSTALL));
     o.installToVhd = IsChecked(hwnd, IDC_WN_CHK_VHD);
+    o.bootOnly     = IsChecked(hwnd, IDC_WN_CHK_BOOTONLY);
     o.vhdSizeMb    = std::max(8192, atoi(GetCtrlTextUtf8(hwnd, IDC_WN_EDIT_VHDSZ).c_str()));
     int cmpSel     = (int)SendDlgItemMessageW(hwnd, IDC_WN_COMBO_COMPACT, CB_GETCURSEL, 0, 0);
     o.compactMode  = (winpe::winnt::CompactMode)std::max(0, std::min(4, cmpSel));
@@ -863,8 +962,8 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
     mkBtn(1, L"Refresh", 874, 186, 112, 26, IDC_WN_BTN_REFRESH, BtnTheme::Slate,
           L"Refresh drive letters and re-check the Green/Amber/Red traffic-light readiness dots.");
 
-    mk(1, L"STATIC", L"CompactOS Mode:", 0, 0, 50, 226, 118, 22, 0);
-    HWND hCmp = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 170, 222, 184, 150, IDC_WN_COMBO_COMPACT,
+    mk(1, L"STATIC", L"CompactOS:", 0, 0, 50, 226, 82, 22, 0);
+    HWND hCmp = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 134, 222, 152, 150, IDC_WN_COMBO_COMPACT,
                    L"WinNTSetup CompactOS saves 25%-40% disk space on Windows 10/11 SSDs with almost zero speed penalty.");
     SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"None (Standard)");
     SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:XPRESS4K");
@@ -873,21 +972,23 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
     SendMessageW(hCmp, CB_ADDSTRING, 0, (LPARAM)L"Compact:LZX (Smallest)");
     SendMessageW(hCmp, CB_SETCURSEL, 0, 0);
 
-    mk(1, L"STATIC", L"Boot:", 0, 0, 366, 226, 38, 22, 0);
-    HWND hWnFw = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 406, 222, 116, 120, IDC_WN_COMBO_FW,
+    mk(1, L"STATIC", L"FW:", 0, 0, 294, 226, 26, 22, 0);
+    HWND hWnFw = mk(1, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 322, 222, 108, 120, IDC_WN_COMBO_FW,
                     L"Choose UEFI + BIOS (ALL) for universal booting, UEFI only for modern GPT PCs, or BIOS for legacy MBR PCs.");
     SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI + BIOS");
     SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI Only");
     SendMessageW(hWnFw, CB_ADDSTRING, 0, (LPARAM)L"BIOS Only");
     SendMessageW(hWnFw, CB_SETCURSEL, 0, 0);
 
-    mkChk(1, L"Install to VHDX", 536, 224, 126, 22, IDC_WN_CHK_VHD, false,
+    mkChk(1, L"Install to VHDX", 440, 224, 120, 22, IDC_WN_CHK_VHD, false,
           L"WinNTSetup VHD Install: creates a bootable VHD/VHDX file natively and installs full Windows inside it without repartitioning!");
-    mk(1, L"STATIC", L"MB:", 0, 0, 668, 226, 28, 22, 0);
-    mk(1, L"EDIT", L"30720", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 698, 222, 74, 26, IDC_WN_EDIT_VHDSZ,
+    mk(1, L"STATIC", L"MB:", 0, 0, 566, 226, 26, 22, 0);
+    mk(1, L"EDIT", L"30720", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 594, 222, 66, 26, IDC_WN_EDIT_VHDSZ,
        L"Maximum size of the expandable VHDX in MB (30720 MB = 30 GB recommended for full Windows 10/11).");
-    mkBtn(1, L"Save VHDX...", 782, 222, 204, 26, IDC_WN_BTN_SAVEVHD, BtnTheme::Slate,
+    mkBtn(1, L"Save VHDX", 668, 222, 94, 26, IDC_WN_BTN_SAVEVHD, BtnTheme::Slate,
           L"Choose where to save the new Windows VHD/VHDX file.");
+    mkChk(1, L"Boot Only (Skip WIM)", 774, 224, 212, 22, IDC_WN_CHK_BOOTONLY, false,
+          L"Install or repair ONLY the UEFI/BIOS bootloader & BCD for an existing \\Windows partition — skips WIM extraction completely!");
 
     // Card 2: WinNTSetup Tweaks, Win11 Bypasses & Unattend
     mkChk(1, L"Bypass Win11 TPM 2.0 / Secure Boot / RAM / CPU Checks",   36, 304, 456, 22, IDC_WN_CHK_BYPASS_HW,   true,
@@ -929,89 +1030,132 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
        L"Optional WinNTSetup $OEM$ folder: contents of $$ copy to \\Windows and $1 copy to the root of the install drive.");
     mkBtn(1, L"Browse...", 898, 388, 88, 24, IDC_WN_BTN_BROWSE_OEM, BtnTheme::Slate, L"Choose an $OEM$ customization folder.");
 
-    mkBtn(1, L"Setup Windows OS (WinNTSetup)", 16,  428, 265, 34, IDC_WN_BTN_RUN,         BtnTheme::Emerald,
+    mkBtn(1, L"Setup Windows OS (WinNTSetup)", 16,  428, 252, 34, IDC_WN_BTN_RUN,         BtnTheme::Emerald,
           L"Deploy full Windows 7-11 to your target drive/VHDX with all selected tweaks, unattend.xml, and native C++ bootloader!");
-    mkBtn(1, L"Preview Unattend.xml",          293, 428, 178, 34, IDC_WN_BTN_PREVIEW_XML, BtnTheme::Violet,
+    mkBtn(1, L"Install Boot Only (Repair)",    280, 428, 216, 34, IDC_WN_BTN_BOOTONLY,    BtnTheme::Amber,
+          L"Skip WIM extraction! Auto-detects existing \\Windows on Install Drive and installs/repairs UEFI + BIOS boot files & BCD onto Boot Drive.");
+    mkBtn(1, L"Preview Unattend.xml",          508, 428, 178, 34, IDC_WN_BTN_PREVIEW_XML, BtnTheme::Violet,
           L"Preview the exact beginner unattend.xml that will be written to \\Windows\\Panther\\unattend.xml.");
-    mkBtn(1, L"Check Readiness",               483, 428, 156, 34, IDC_WN_BTN_CHECK_READY, BtnTheme::SkyBlue,
+    mkBtn(1, L"Check Readiness",               698, 428, 154, 34, IDC_WN_BTN_CHECK_READY, BtnTheme::SkyBlue,
           L"Re-evaluate Source WIM, Boot Drive, and Install Drive readiness lights and print a beginner checklist.");
 
     // =========================================================================
-    // TAB 2: BCD Studio — Native C++ bcdboot & bcdedit GUI (y = 124 .. 460)
+    // TAB 2: BCD Studio — EasyBCD & BOOTICE + Native bcdboot / bcdedit (y = 122 .. 464)
     // =========================================================================
-    mk(2, L"STATIC", L"Windows Dir:", 0, 0, 36, 158, 96, 22, 0);
-    mk(2, L"EDIT", L"E:\\Windows", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 154, 314, 26, IDC_BCD_EDIT_WINDIR,
-       L"Path to the target Windows folder (e.g. E:\\Windows) whose boot files and winload.efi/.exe will be configured.");
-    mkBtn(2, L"Browse", 454, 154, 74, 26, IDC_BCD_BTN_BROWSE_WIN, BtnTheme::Slate, L"Browse for the target Windows directory.");
+    // Card 1 (y=122..302): EasyBCD & BOOTICE Visual Menu Manager, Add Entry & Quick Flags
+    mk(2, L"STATIC", L"BCD Store:", 0, 0, 32, 156, 72, 22, 0);
+    mk(2, L"EDIT", L"W:\\EFI\\Microsoft\\Boot\\BCD", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 106, 152, 346, 26, IDC_BCD_EDIT_STORE,
+       L"Path to any BCD store hive (e.g. W:\\EFI\\Microsoft\\Boot\\BCD, C:\\Boot\\BCD, or a portable test file).");
+    mkBtn(2, L"Browse",     458, 152, 68,  26, IDC_BCD_BTN_BROWSE_STORE, BtnTheme::Slate,   L"Browse for an existing BCD store file.");
+    mkBtn(2, L"Load Menu",  532, 152, 92,  26, IDC_BCD_BTN_LOAD_MENU,    BtnTheme::SkyBlue, L"EasyBCD: Load all ordered boot menu entries and flags from this BCD store.");
+    mkBtn(2, L"New BCD",    630, 152, 84,  26, IDC_BCD_BTN_CREATESTORE,  BtnTheme::Emerald, L"Synthesize a brand-new empty Windows regf BCD store from scratch (pure C++ regf_hive.h).");
+    mkBtn(2, L"Backup",     720, 152, 74,  26, IDC_BCD_BTN_BACKUP,       BtnTheme::Amber,   L"EasyBCD: Save a verified safety backup copy of the current BCD hive before editing.");
+    mkBtn(2, L"Restore",    800, 152, 74,  26, IDC_BCD_BTN_RESTORE,      BtnTheme::Slate,   L"EasyBCD: Restore a previously backed-up BCD hive file.");
+    mkBtn(2, L"UEFI NVRAM", 880, 152, 108, 26, IDC_BCD_BTN_UEFI_NVRAM,   BtnTheme::Violet,  L"BOOTICE: Read live motherboard UEFI NVRAM BootOrder & Boot0000..BootFFFF firmware entries!");
 
-    mk(2, L"STATIC", L"Target ESP:", 0, 0, 540, 158, 76, 22, 0);
-    mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 618, 154, 206, 160, IDC_BCD_COMBO_ESP,
-       L"System / EFI partition drive letter where \\EFI\\Microsoft\\Boot\\BCD (and/or \\Boot\\BCD) will be written.");
+    mk(2, L"STATIC", L"Boot Menu:", 0, 0, 32, 192, 72, 22, 0);
+    HWND hEnt = mk(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 106, 188, 420, 200, IDC_BCD_COMBO_ENTRIES,
+                   L"Ordered Windows Boot Manager entries (click 'Load Menu' to populate). Select an entry to reorder, clone, delete, or edit flags.");
+    SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"(Click 'Load Menu' or 'New BCD' to manage entries)");
+    SendMessageW(hEnt, CB_SETCURSEL, 0, 0);
+    mkBtn(2, L"Up",       532, 188, 48,  26, IDC_BCD_BTN_MOVEUP,   BtnTheme::Slate,   L"EasyBCD: Move the selected OS entry UP in the boot menu display order.");
+    mkBtn(2, L"Down",     586, 188, 58,  26, IDC_BCD_BTN_MOVEDOWN, BtnTheme::Slate,   L"EasyBCD: Move the selected OS entry DOWN in the boot menu display order.");
+    mkBtn(2, L"Default",  650, 188, 74,  26, IDC_BCD_BTN_MENU_DEF, BtnTheme::SkyBlue, L"EasyBCD: Set the selected entry as the default OS that boots automatically.");
+    mkBtn(2, L"Clone",    730, 188, 66,  26, IDC_BCD_BTN_CLONE,    BtnTheme::Emerald, L"BOOTICE: Duplicate the selected boot entry (with all its settings) into a new entry.");
+    mkBtn(2, L"Delete",   802, 188, 72,  26, IDC_BCD_BTN_REMOVE,   BtnTheme::Rose,    L"EasyBCD: Safely remove the selected entry from displayorder and delete it from BCD.");
+    mkBtn(2, L"Enum All", 880, 188, 108, 26, IDC_BCD_BTN_ENUM,     BtnTheme::Violet,  L"Dump complete raw bcdedit /enum all view of every object in this BCD store.");
 
-    mk(2, L"STATIC", L"FW:", 0, 0, 834, 158, 30, 22, 0);
-    HWND hBcdFw = mk(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 866, 154, 120, 120, IDC_BCD_COMBO_FW,
-                     L"Firmware mode: ALL installs both UEFI + Legacy BIOS, UEFI only for GPT, BIOS only for MBR.");
+    mk(2, L"STATIC", L"Add Entry:", 0, 0, 32, 228, 72, 22, 0);
+    HWND hAddT = mk(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 106, 224, 138, 160, IDC_BCD_COMBO_ADDTYPE,
+                    L"EasyBCD Add Entry: choose Windows OS partition, Flat-Boot WinPE disk, Native VHD/VHDX boot, or WIM RAMDisk boot!");
+    SendMessageW(hAddT, CB_ADDSTRING, 0, (LPARAM)L"Windows OS");
+    SendMessageW(hAddT, CB_ADDSTRING, 0, (LPARAM)L"WinPE (Flat Disk)");
+    SendMessageW(hAddT, CB_ADDSTRING, 0, (LPARAM)L"VHD / VHDX Boot");
+    SendMessageW(hAddT, CB_ADDSTRING, 0, (LPARAM)L"WIM RAMDisk");
+    SendMessageW(hAddT, CB_SETCURSEL, 2, 0);
+
+    mk(2, L"STATIC", L"Target:", 0, 0, 250, 228, 48, 22, 0);
+    mk(2, L"EDIT", L"E:\\Windows11_ToGo.vhdx", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 300, 224, 226, 26, IDC_BCD_EDIT_ADDTGT,
+       L"For Windows/WinPE: drive letter (e.g. E:). For VHDX: full path (e.g. E:\\Windows11.vhdx). For WIM RAMDisk: path to boot.wim.");
+    mkBtn(2, L"...", 532, 224, 34, 26, IDC_BCD_BTN_BROWSE_ADD, BtnTheme::Slate, L"Browse for a .vhdx, .vhd, .wim file, or OS partition folder.");
+    mk(2, L"STATIC", L"Title:", 0, 0, 572, 228, 36, 22, 0);
+    mk(2, L"EDIT", L"Windows 11 VHDX Native Boot", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 610, 224, 206, 26, IDC_BCD_EDIT_ADDTITLE,
+       L"Friendly display name that appears on the Windows Boot Manager screen.");
+    mkBtn(2, L"+ Add Boot Entry", 822, 224, 166, 26, IDC_BCD_BTN_ADDENTRY, BtnTheme::Emerald,
+          L"EasyBCD/BOOTICE: Encode the binary BCD device element (Partition / VHDX / RAMDisk) and append the new OS to the boot menu!");
+
+    mkChk(2, L"Legacy F8 Menu", 32,  265, 126, 22, IDC_BCD_CHK_LEGACYMENU, false,
+          L"EasyBCD/BOOTICE: Switches bootmenupolicy=Legacy so the classic black text F8 Safe Mode boot menu appears instead of blue Metro tiles.");
+    mkChk(2, L"WinPE",          162, 265, 68,  22, IDC_BCD_CHK_FLAG_WINPE, false,
+          L"Sets winpe=yes on the selected entry (required for WinPE flat-disk and RAMDisk booting).");
+    mkChk(2, L"NoIntegrity",    234, 265, 98,  22, IDC_BCD_CHK_NOINTEG,    false,
+          L"BOOTICE: Disables driver signature enforcement (nointegritychecks=yes) for unsigned recovery/custom drivers.");
+    mkChk(2, L"TestSigning",    336, 265, 98,  22, IDC_BCD_CHK_TESTSIGN,   false,
+          L"BOOTICE: Enables Windows test-signed driver mode (testsigning=yes).");
+    mkChk(2, L"DetectHAL",      438, 265, 92,  22, IDC_BCD_CHK_DETECTHAL,  true,
+          L"Recommended for portable disks & VHDXs! Re-detects ACPI/HAL on every PC you plug the drive into.");
+    mkChk(2, L"SafeBoot",       534, 265, 86,  22, IDC_BCD_CHK_SAFEBOOT,   false,
+          L"EasyBCD: Boots this entry into Windows Safe Mode (Minimal) for troubleshooting.");
+    mk(2, L"STATIC", L"Timeout:", 0, 0, 626, 266, 56, 22, 0);
+    mk(2, L"EDIT", L"10", ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE, 684, 262, 48, 26, IDC_BCD_EDIT_TIMEOUT,
+       L"Boot menu countdown timer in seconds before the default OS boots automatically (0 = instant boot).");
+    mkBtn(2, L"Apply Quick Flags", 740, 261, 144, 28, IDC_BCD_BTN_APPLYFLAGS, BtnTheme::Violet,
+          L"Write all 6 checked BOOTICE/EasyBCD quick flags onto the currently selected Boot Menu entry.");
+    mkBtn(2, L"Save Timeout",      890, 261, 98,  28, IDC_BCD_BTN_SETTIMEOUT, BtnTheme::Amber,
+          L"Save the Timeout (seconds) into {bootmgr}.");
+
+    // Card 2 (y=310..464): Native C++ bcdboot Deployer & BOOTICE Expert Element Editor
+    mk(2, L"STATIC", L"Win Dir:", 0, 0, 32, 346, 58, 22, 0);
+    mk(2, L"EDIT", L"E:\\Windows", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 92, 342, 194, 26, IDC_BCD_EDIT_WINDIR,
+       L"Path to the target Windows directory (e.g. E:\\Windows) for native C++ bcdboot deployment.");
+    mkBtn(2, L"...", 290, 342, 32, 26, IDC_BCD_BTN_BROWSE_WIN, BtnTheme::Slate, L"Browse for the target Windows directory.");
+
+    mk(2, L"STATIC", L"ESP:", 0, 0, 330, 346, 32, 22, 0);
+    mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_TABSTOP, 0, 364, 342, 164, 160, IDC_BCD_COMBO_ESP,
+       L"Target System / EFI partition drive letter where bootmgfw.efi, bootmgr & BCD will be written.");
+
+    mk(2, L"STATIC", L"FW:", 0, 0, 536, 346, 26, 22, 0);
+    HWND hBcdFw = mk(2, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 0, 564, 342, 80, 120, IDC_BCD_COMBO_FW,
+                     L"Firmware mode: ALL installs both UEFI + Legacy BIOS, UEFI for GPT, BIOS for MBR.");
     SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"ALL");
     SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"UEFI");
     SendMessageW(hBcdFw, CB_ADDSTRING, 0, (LPARAM)L"BIOS");
     SendMessageW(hBcdFw, CB_SETCURSEL, 0, 0);
 
-    mk(2, L"STATIC", L"Boot Title:", 0, 0, 36, 194, 96, 22, 0);
-    mk(2, L"EDIT", L"Windows PE (Persistent Disk)", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 190, 314, 26, IDC_BCD_EDIT_TITLE,
-       L"Friendly name displayed in the Windows Boot Manager menu.");
+    mkChk(2, L"WinPE", 652, 344, 70, 22, IDC_BCD_CHK_WINPE, false,
+          L"Check when deploying a WinPE flat-disk bootloader (sets winpe=yes). Uncheck for full Windows 7-11.");
+    mkBtn(2, L"Deploy Boot (Native bcdboot)", 730, 340, 258, 30, IDC_BCD_BTN_DEPLOY, BtnTheme::Violet,
+          L"Copies bootmgfw.efi / bootmgr + Fonts and builds a complete UEFI/BIOS BCD store in pure C++ (zero bcdboot.exe!).");
 
-    mk(2, L"STATIC", L"ISO Fallback:", 0, 0, 460, 194, 84, 22, 0);
-    mk(2, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 546, 190, 232, 26, IDC_BCD_EDIT_ISO,
-       L"Optional extracted ISO root for ultra-slim WinPEs (like Xemom1) that stripped Windows\\Boot\\EFI\\bootmgfw.efi.");
-    mkBtn(2, L"Browse", 784, 190, 72, 26, IDC_BCD_BTN_BROWSE_ISO, BtnTheme::Slate, L"Choose an extracted ISO folder as bootmgfw.efi fallback.");
-    mkChk(2, L"WinPE Mode", 866, 192, 118, 22, IDC_BCD_CHK_WINPE, true,
-          L"Check this when booting WinPE (sets winpe=yes in BCD). Uncheck for full Windows 7-11 OS.");
-
-    mkBtn(2, L"Deploy Bootloader (Native C++ bcdboot)", 134, 226, 300, 32, IDC_BCD_BTN_DEPLOY, BtnTheme::Violet,
-          L"Copies bootmgfw.efi / bootmgr and builds a complete Flat-Boot BCD store using pure C++ (zero bcdboot.exe spawn!).");
-    mk(2, L"STATIC", L"Locale:", 0, 0, 456, 232, 50, 22, 0);
-    mk(2, L"EDIT", L"en-US", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 510, 228, 90, 26, IDC_BCD_EDIT_LOCALE,
-       L"Boot menu language locale (default: en-US).");
-
-    // Card 2: Native C++ bcdedit
-    mk(2, L"STATIC", L"BCD Store:", 0, 0, 36, 314, 96, 22, 0);
-    mk(2, L"EDIT", L"W:\\EFI\\Microsoft\\Boot\\BCD", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 134, 310, 456, 26, IDC_BCD_EDIT_STORE,
-       L"Path to any BCD hive file (e.g. W:\\EFI\\Microsoft\\Boot\\BCD or C:\\Temp\\BCD).");
-    mkBtn(2, L"Browse...",      598, 310, 90,  26, IDC_BCD_BTN_BROWSE_STORE, BtnTheme::Slate,   L"Browse for an existing BCD store file.");
-    mkBtn(2, L"Create New BCD", 696, 310, 140, 26, IDC_BCD_BTN_CREATESTORE,  BtnTheme::Emerald,
-          L"Synthesize a brand-new empty Windows regf BCD store from scratch using our pure C++ regf_hive.h builder!");
-    mkBtn(2, L"Enumerate All",  844, 310, 142, 26, IDC_BCD_BTN_ENUM,         BtnTheme::SkyBlue,
-          L"Read and display all boot manager & OS loader entries inside the selected BCD store (bcdedit /enum all).");
-
-    mk(2, L"STATIC", L"Object ID:", 0, 0, 36, 354, 96, 22, 0);
-    HWND hObj = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 134, 350, 210, 160, IDC_BCD_COMBO_OBJ,
-                   L"Target BCD object alias or GUID: {default} for OS entry, {bootmgr} for Windows Boot Manager.");
+    mk(2, L"STATIC", L"Object:", 0, 0, 32, 386, 58, 22, 0);
+    HWND hObj = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 92, 382, 210, 180, IDC_BCD_COMBO_OBJ,
+                   L"BOOTICE Expert Editor: pick any BCD object GUID or alias ({default}, {bootmgr}, {ramdiskoptions}, etc.).");
     SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{default}");
     SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootmgr}");
     SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{globalsettings}");
     SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{bootloadersettings}");
+    SendMessageW(hObj, CB_ADDSTRING, 0, (LPARAM)L"{ramdiskoptions}");
     SendMessageW(hObj, CB_SETCURSEL, 0, 0);
 
-    mk(2, L"STATIC", L"Element:", 0, 0, 356, 354, 62, 22, 0);
-    HWND hElem = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 420, 350, 214, 220, IDC_BCD_COMBO_ELEM,
-                    L"BCD setting to change (e.g. winpe, detecthal, nointegritychecks, testsigning, description, timeout, path).");
-    const wchar_t* kElems[] = {
-        L"winpe", L"detecthal", L"nointegritychecks", L"testsigning", L"description",
-        L"path", L"systemroot", L"timeout", L"locale", L"nx", L"bootmenupolicy",
-        L"graphicsmodedisabled", L"device", L"osdevice"
-    };
-    for (const wchar_t* e : kElems) SendMessageW(hElem, CB_ADDSTRING, 0, (LPARAM)e);
-    SendMessageW(hElem, CB_SETCURSEL, 0, 0);
+    mk(2, L"STATIC", L"Element:", 0, 0, 310, 386, 58, 22, 0);
+    HWND hElem = mk(2, L"COMBOBOX", L"", CBS_DROPDOWN | WS_TABSTOP, 0, 370, 382, 198, 260, IDC_BCD_COMBO_ELEM,
+                    L"BOOTICE Expert Editor: choose any of the 33 built-in BCD elements or type a raw 8-digit hex element ID (e.g. 26000022).");
+    for (const auto& def : winpe::bootutil::GetBcdElementTable()) {
+        SendMessageW(hElem, CB_ADDSTRING, 0, (LPARAM)Utf8ToW(def.name).c_str());
+    }
+    SendMessageW(hElem, CB_SETCURSEL, 2, 0);
 
-    mk(2, L"STATIC", L"Value:", 0, 0, 646, 354, 46, 22, 0);
-    mk(2, L"EDIT", L"yes", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 696, 350, 290, 26, IDC_BCD_EDIT_VAL,
-       L"Value to assign (e.g. yes/no for booleans, 0 for timeout, partition=E: for device, or text for description).");
+    mk(2, L"STATIC", L"Value:", 0, 0, 576, 386, 44, 22, 0);
+    mk(2, L"EDIT", L"Windows 11 Pro (Studio)", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 622, 382, 366, 26, IDC_BCD_EDIT_VAL,
+       L"Value to write (yes/no, legacy/standard, minimal/network, partition=E:, vhd=[E:]\\win.vhdx, ramdisk=[E:]\\boot.wim, or text).");
 
-    mkBtn(2, L"Set Value (/set)",  134, 392, 168, 32, IDC_BCD_BTN_SET,        BtnTheme::Violet,  L"Run native bcdedit /set <object> <element> <value>.");
-    mkBtn(2, L"Delete Value",      314, 392, 140, 32, IDC_BCD_BTN_DELVAL,     BtnTheme::Rose,    L"Remove the selected element from the BCD object.");
-    mkBtn(2, L"Create OS Entry",   466, 392, 160, 32, IDC_BCD_BTN_CREATEOBJ,  BtnTheme::Emerald, L"Create a new OS Loader entry in the BCD store.");
-    mkBtn(2, L"Set as Default",    638, 392, 146, 32, IDC_BCD_BTN_SETDEF,     BtnTheme::SkyBlue, L"Set the selected Object ID as {bootmgr} default entry.");
-    mkBtn(2, L"Set Timeout (sec)", 796, 392, 160, 32, IDC_BCD_BTN_SETTIMEOUT, BtnTheme::Amber,   L"Set the boot menu countdown timer in seconds (using Value box).");
+    mkBtn(2, L"Set Element (/set)", 92,  420, 160, 30, IDC_BCD_BTN_SET,        BtnTheme::Violet,  L"Write this expert element directly into the BCD hive (native bcdedit /set).");
+    mkBtn(2, L"Delete Element",     260, 420, 136, 30, IDC_BCD_BTN_DELVAL,     BtnTheme::Rose,    L"Delete the selected element from the BCD object.");
+    mkBtn(2, L"Create Raw Object",  404, 420, 154, 30, IDC_BCD_BTN_CREATEOBJ,  BtnTheme::Emerald, L"Create a blank raw OS loader object with the Value box as its title.");
+    mkBtn(2, L"Set Object Default", 566, 420, 150, 30, IDC_BCD_BTN_SETDEF,     BtnTheme::SkyBlue, L"Assign the selected Object ID as {bootmgr} default.");
+    mkBtn(2, L"ISO Fallback...",    724, 420, 116, 30, IDC_BCD_BTN_BROWSE_ISO, BtnTheme::Slate,   L"Optional extracted ISO folder fallback for slim WinPEs (Xemom1) missing bootmgfw.efi.");
+    mk(2, L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 846, 422, 142, 26, IDC_BCD_EDIT_ISO,
+       L"Optional ISO fallback folder path used by native bcdboot if bootmgfw.efi was stripped from Windows\\Boot\\EFI.");
 
     // =========================================================================
     // TAB 3: DiskPart & VHD Manager (y = 124 .. 460)
@@ -1224,8 +1368,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 DrawTrafficDot(g, 34, 199, g_app.wnLights.bootLight);
                 DrawTrafficDot(g, 34, 235, g_app.wnLights.installLight);
             } else if (g_app.activeTab == 2) {
-                DrawCard(g, 16, 122, 988, 146, acc, L"Native C++ bcdboot — Deploy UEFI & Legacy BIOS Bootloader + Flat-Boot BCD Store");
-                DrawCard(g, 16, 278, 988, 184, acc, L"Native C++ bcdedit — Inspect, Synthesize (regf), or Edit Any BCD Store File");
+                DrawCard(g, 16, 122, 988, 180, acc, L"EasyBCD & BOOTICE — Visual Boot Menu Manager, VHDX / WIM RAMDisk Entries & Quick Flags");
+                DrawCard(g, 16, 310, 988, 154, RGB(79, 70, 229), L"Native C++ bcdboot Deployer & BOOTICE Expert Element Editor (Zero bcdboot.exe / bcdedit.exe)");
             } else if (g_app.activeTab == 3) {
                 DrawCard(g, 16, 122, 988, 128, acc, L"Native C++ Disk & VHD/VHDX Manager (virtdisk.dll + IOCTL_DISK + fmifs.dll)");
                 DrawCard(g, 16, 260, 988, 202, acc, L"Native C++ diskpart Script Runner (Works on Live Windows Disks & Raw Disk Images)");
@@ -1278,6 +1422,27 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (code == CBN_SELCHANGE && (id == IDC_COMBO_TARGET || id == IDC_COMBO_MODE ||
                                           id == IDC_WN_COMBO_BOOT || id == IDC_WN_COMBO_INSTALL)) {
                 UpdateReadinessLights(hwnd);
+                return 0;
+            }
+            if (code == CBN_SELCHANGE && id == IDC_BCD_COMBO_ENTRIES) {
+                SyncBcdFlagsFromSelection(hwnd);
+                return 0;
+            }
+            if (code == CBN_SELCHANGE && id == IDC_BCD_COMBO_ADDTYPE) {
+                int at = (int)SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_GETCURSEL, 0, 0);
+                if (at == 0) {
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"E:");
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"Windows 11 OS");
+                } else if (at == 1) {
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"E:");
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"WinPE 11 Persistent Disk");
+                } else if (at == 2) {
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"E:\\Windows11_ToGo.vhdx");
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"Windows 11 VHDX Native Boot");
+                } else {
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"E:\\sources\\boot.wim");
+                    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"WinPE WIM RAMDisk Rescue");
+                }
                 return 0;
             }
 
@@ -1340,13 +1505,14 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 }
 
-                // ---- TAB 1: WinNTSetup OS ----
+                // ---- TAB 1: WinNTSetup OS (Full Setup + Boot-Only Repair) ----
                 case IDC_WN_BTN_BROWSE_SRC: {
                     auto f = BrowseOpenFileW(hwnd, L"Windows Install Images (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0", L"Select Windows install.wim / install.esd");
                     if (!f.empty()) { SetDlgItemTextW(hwnd, IDC_WN_EDIT_SRC, f.c_str()); LoadWinNtEditions(hwnd, WToUtf8(f)); }
                     break;
                 }
                 case IDC_WN_CHK_VHD:
+                case IDC_WN_CHK_BOOTONLY:
                     UpdateReadinessLights(hwnd);
                     break;
                 case IDC_WN_BTN_SAVEVHD: {
@@ -1389,20 +1555,192 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     SetLogTextW(hwnd, Utf8ToW(rpt));
                     break;
                 }
-                case IDC_WN_BTN_RUN: {
+                case IDC_WN_BTN_BOOTONLY: {
                     auto o = ReadWinNtOptions(hwnd);
-                    if (o.sourceWim.empty() || o.installDrive.empty()) {
-                        MessageBoxW(hwnd, L"Please select both a Windows WIM/ESD source and a target Install Drive (or VHDX).", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
+                    o.bootOnly = true;
+                    if (o.installDrive.empty()) {
+                        MessageBoxW(hwnd, L"Select the Install Drive containing your existing \\Windows folder (and Boot Drive / ESP).", WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
                         break;
                     }
-                    LaunchBgTask(hwnd, L"Starting WinNTSetup Windows OS Deployment...", [o](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                    LaunchBgTask(hwnd, L"Starting WinNTSetup Boot-Only Installation / Repair...", [o](winpe::LogCallback log, winpe::ProgressCallback prog) {
                         auto r = winpe::winnt::ExecuteWinNtSetupWin32(o, log, prog);
                         return std::make_pair(r.success, r.summary);
                     });
                     break;
                 }
+                case IDC_WN_BTN_RUN: {
+                    auto o = ReadWinNtOptions(hwnd);
+                    if (o.installDrive.empty() || (!o.bootOnly && o.sourceWim.empty())) {
+                        MessageBoxW(hwnd, o.bootOnly
+                            ? L"Select the Install Drive containing your existing \\Windows folder."
+                            : L"Please select both a Windows WIM/ESD source and a target Install Drive (or VHDX).",
+                            WPP_APP_TITLE, MB_OK | MB_ICONWARNING);
+                        break;
+                    }
+                    LaunchBgTask(hwnd, o.bootOnly ? L"Starting WinNTSetup Boot-Only Installation..." : L"Starting WinNTSetup Windows OS Deployment...",
+                        [o](winpe::LogCallback log, winpe::ProgressCallback prog) {
+                            auto r = winpe::winnt::ExecuteWinNtSetupWin32(o, log, prog);
+                            return std::make_pair(r.success, r.summary);
+                        });
+                    break;
+                }
 
-                // ---- TAB 2: BCD Studio (Native C++ bcdboot & bcdedit) ----
+                // ---- TAB 2: BCD Studio (EasyBCD + BOOTICE + Native bcdboot / bcdedit) ----
+                case IDC_BCD_BTN_BROWSE_STORE: {
+                    auto f = BrowseOpenFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"Select BCD Store Hive");
+                    if (!f.empty()) {
+                        SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
+                        RefreshBcdMenuFromStore(hwnd, true);
+                    }
+                    break;
+                }
+                case IDC_BCD_BTN_LOAD_MENU:
+                    RefreshBcdMenuFromStore(hwnd, true);
+                    break;
+                case IDC_BCD_BTN_CREATESTORE: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    if (p.empty()) {
+                        auto f = BrowseSaveFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"BCD", L"");
+                        if (f.empty()) break;
+                        p = WToUtf8(f);
+                        SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
+                    }
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/createstore", p }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false);
+                    break;
+                }
+                case IDC_BCD_BTN_BACKUP: {
+                    std::string src = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    auto f = BrowseSaveFileW(hwnd, L"BCD Backup (*.bcd;*.bak)\0*.bcd;*.bak\0All Files (*.*)\0*.*\0", L"BCD_Backup.bcd", L"bcd");
+                    if (!f.empty()) {
+                        std::string err;
+                        bool ok = winpe::bootutil::BackupBcdStoreFile(src, WToUtf8(f), err);
+                        SetLogTextW(hwnd, Utf8ToW(ok ? ("[OK] Backed up BCD store -> " + WToUtf8(f)) : ("[ERR] " + err)));
+                    }
+                    break;
+                }
+                case IDC_BCD_BTN_RESTORE: {
+                    std::string dst = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    auto f = BrowseOpenFileW(hwnd, L"BCD Backup (*.bcd;*.bak;*.*)\0*.bcd;*.bak;*.*\0", L"Select BCD Backup to Restore");
+                    if (!f.empty()) {
+                        std::string err;
+                        bool ok = winpe::bootutil::RestoreBcdStoreFile(WToUtf8(f), dst, err);
+                        SetLogTextW(hwnd, Utf8ToW(ok ? ("[OK] Restored BCD store from " + WToUtf8(f) + " -> " + dst) : ("[ERR] " + err)));
+                        if (ok) RefreshBcdMenuFromStore(hwnd, false);
+                    }
+                    break;
+                }
+                case IDC_BCD_BTN_UEFI_NVRAM:
+                    SetLogTextW(hwnd, Utf8ToW(winpe::bootutil::ListUefiNvramBootEntriesWin32()));
+                    break;
+                case IDC_BCD_BTN_MOVEUP:
+                case IDC_BCD_BTN_MOVEDOWN: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string g = GetSelectedBcdEntryGuid(hwnd);
+                    const char* verb = (id == IDC_BCD_BTN_MOVEUP) ? "/moveup" : "/movedown";
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, verb, g }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false, g);
+                    break;
+                }
+                case IDC_BCD_BTN_MENU_DEF: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string g = GetSelectedBcdEntryGuid(hwnd);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/default", g }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false, g);
+                    break;
+                }
+                case IDC_BCD_BTN_CLONE: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string g = GetSelectedBcdEntryGuid(hwnd);
+                    std::string t = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ADDTITLE);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/clone", g, t }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false);
+                    break;
+                }
+                case IDC_BCD_BTN_REMOVE: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string g = GetSelectedBcdEntryGuid(hwnd);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/remove", g }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false);
+                    break;
+                }
+                case IDC_BCD_BTN_ENUM: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    SetLogTextW(hwnd, L"=== Native C++ bcdedit /enum all ===\r\n");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/enum", "all" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
+                case IDC_BCD_BTN_BROWSE_ADD: {
+                    int at = (int)SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_GETCURSEL, 0, 0);
+                    std::wstring picked;
+                    if (at == 2) picked = BrowseOpenFileW(hwnd, L"Virtual Hard Disk (*.vhdx;*.vhd)\0*.vhdx;*.vhd\0All Files (*.*)\0*.*\0", L"Select VHD / VHDX File");
+                    else if (at == 3) picked = BrowseOpenFileW(hwnd, L"Windows PE WIM (*.wim;*.esd)\0*.wim;*.esd\0All Files (*.*)\0*.*\0", L"Select WIM File for RAMDisk Boot");
+                    else picked = BrowseFolderW(hwnd, L"Select Windows / WinPE Partition");
+                    if (!picked.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, picked.c_str());
+                    break;
+                }
+                case IDC_BCD_BTN_ADDENTRY: {
+                    std::string store = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    int at = (int)SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_GETCURSEL, 0, 0);
+                    std::string tgt = ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ADDTGT));
+                    std::string title = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ADDTITLE);
+                    std::string fw = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_FW);
+                    bool isUefi = (winpe::ToLowerAscii(fw) != "bios");
+
+                    winpe::bootutil::BcdStore bcd;
+                    if (!bcd.Open(store, true)) {
+                        SetLogTextW(hwnd, Utf8ToW("[ERR] Cannot open BCD store for writing: " + store + "\r\nTip: Click 'New BCD' first if the file doesn't exist yet."));
+                        break;
+                    }
+                    std::string driveSpec = (tgt.size() >= 2 && tgt[1] == ':') ? tgt.substr(0, 2) : "boot";
+                    auto loc = winpe::bootutil::ParsePartitionSpec(driveSpec);
+                    std::string newGuid;
+                    if (at == 0)      newGuid = bcd.AddWindowsOrWinPeEntry(title, loc, isUefi, false, false);
+                    else if (at == 1) newGuid = bcd.AddWindowsOrWinPeEntry(title, loc, isUefi, true,  false);
+                    else if (at == 2) newGuid = bcd.AddVhdBootEntry(title, loc, tgt, isUefi, false);
+                    else              newGuid = bcd.AddWimRamdiskBootEntry(title, loc, tgt, "\\Boot\\boot.sdi", isUefi, false);
+                    bool ok = !newGuid.empty() && bcd.CommitAndClose();
+                    SetLogTextW(hwnd, Utf8ToW(ok
+                        ? ("[OK] Added boot entry " + newGuid + " (" + title + ") -> " + tgt)
+                        : "[ERR] Failed to add entry to BCD store."));
+                    if (ok) RefreshBcdMenuFromStore(hwnd, false, newGuid);
+                    break;
+                }
+                case IDC_BCD_BTN_APPLYFLAGS: {
+                    std::string store = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string g = GetSelectedBcdEntryGuid(hwnd);
+                    winpe::bootutil::BcdStore bcd;
+                    if (!bcd.Open(store, true)) {
+                        SetLogTextW(hwnd, Utf8ToW("[ERR] Could not open BCD store: " + store));
+                        break;
+                    }
+                    std::string resolved = bcd.ResolveObjectAlias(g);
+                    bcd.SetElementInt64(resolved, "250000c2", IsChecked(hwnd, IDC_BCD_CHK_LEGACYMENU) ? 0u : 1u);
+                    bcd.SetElementBool(resolved,  "26000022", IsChecked(hwnd, IDC_BCD_CHK_FLAG_WINPE));
+                    bcd.SetElementBool(resolved,  "16000048", IsChecked(hwnd, IDC_BCD_CHK_NOINTEG));
+                    bcd.SetElementBool(resolved,  "16000049", IsChecked(hwnd, IDC_BCD_CHK_TESTSIGN));
+                    bcd.SetElementBool(resolved,  "26000010", IsChecked(hwnd, IDC_BCD_CHK_DETECTHAL));
+                    if (IsChecked(hwnd, IDC_BCD_CHK_SAFEBOOT)) bcd.SetElementInt64(resolved, "25000080", 0u);
+                    else bcd.DeleteElement(resolved, "25000080");
+                    bool ok = bcd.CommitAndClose();
+                    SetLogTextW(hwnd, Utf8ToW(ok
+                        ? ("[OK] Applied EasyBCD/BOOTICE quick flags to " + resolved)
+                        : "[ERR] Failed writing quick flags."));
+                    if (ok) RefreshBcdMenuFromStore(hwnd, false, resolved);
+                    break;
+                }
+                case IDC_BCD_BTN_SETTIMEOUT: {
+                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
+                    std::string v = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_TIMEOUT);
+                    SetLogTextW(hwnd, L"");
+                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/timeout", v.empty() ? "10" : v }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    break;
+                }
                 case IDC_BCD_BTN_BROWSE_WIN: {
                     auto d = BrowseFolderW(hwnd, L"Select Target Windows Directory (e.g. E:\\Windows)");
                     if (!d.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_WINDIR, d.c_str());
@@ -1419,8 +1757,9 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bo.espDrive        = Utf8ToW(ExtractCleanDrive(GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_ESP)));
                     bo.isoFallbackRoot = Utf8ToW(GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ISO));
                     bo.firmwareMode    = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_FW);
-                    bo.description     = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_TITLE);
-                    bo.locale          = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_LOCALE);
+                    bo.description     = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_ADDTITLE);
+                    if (bo.description.empty()) bo.description = "Windows OS (Studio)";
+                    bo.locale          = "en-US";
                     bo.winpeMode       = IsChecked(hwnd, IDC_BCD_CHK_WINPE);
                     LaunchBgTask(hwnd, L"Running Native C++ bcdboot...", [bo](winpe::LogCallback log, winpe::ProgressCallback prog) {
                         prog(40, "Deploying UEFI/BIOS boot files & BCD store natively...");
@@ -1428,29 +1767,6 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         prog(100, ok ? "bcdboot complete!" : "bcdboot finished with warnings.");
                         return std::make_pair(ok, ok ? "Native C++ bcdboot deployed bootloader & BCD successfully." : "Native bcdboot could not locate required boot files.");
                     });
-                    break;
-                }
-                case IDC_BCD_BTN_BROWSE_STORE: {
-                    auto f = BrowseOpenFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"Select BCD Store Hive");
-                    if (!f.empty()) SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
-                    break;
-                }
-                case IDC_BCD_BTN_CREATESTORE: {
-                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
-                    if (p.empty()) {
-                        auto f = BrowseSaveFileW(hwnd, L"BCD Store (*.*)\0*.*\0", L"BCD", L"");
-                        if (f.empty()) break;
-                        p = WToUtf8(f);
-                        SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, f.c_str());
-                    }
-                    SetLogTextW(hwnd, L"");
-                    winpe::bootutil::RunNativeBcdEdit({ "/createstore", p }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
-                    break;
-                }
-                case IDC_BCD_BTN_ENUM: {
-                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
-                    SetLogTextW(hwnd, L"=== Native C++ bcdedit /enum all ===\r\n");
-                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/enum", "all" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
                     break;
                 }
                 case IDC_BCD_BTN_SET: {
@@ -1476,6 +1792,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (d.empty()) d = "New Windows Boot Entry";
                     SetLogTextW(hwnd, L"");
                     winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/create", "/d", d, "/application", "osloader" }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false);
                     break;
                 }
                 case IDC_BCD_BTN_SETDEF: {
@@ -1483,13 +1800,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     std::string o = GetCtrlTextUtf8(hwnd, IDC_BCD_COMBO_OBJ);
                     SetLogTextW(hwnd, L"");
                     winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/default", o }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
-                    break;
-                }
-                case IDC_BCD_BTN_SETTIMEOUT: {
-                    std::string p = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_STORE);
-                    std::string v = GetCtrlTextUtf8(hwnd, IDC_BCD_EDIT_VAL);
-                    SetLogTextW(hwnd, L"");
-                    winpe::bootutil::RunNativeBcdEdit({ "/store", p, "/timeout", v.empty() ? "5" : v }, [&](const std::string& l) { AppendLogW(hwnd, Utf8ToW(l)); });
+                    RefreshBcdMenuFromStore(hwnd, false);
                     break;
                 }
 
@@ -1796,7 +2107,25 @@ static int RunSelfTest() {
         printf("[FAIL] Pure C++ FAT32 LFN round-trip failed\n");
         return 1;
     }
-    printf("[PASS] Pure C++ boot/disk utils verified (GPT/MBR, FAT32 LFN, regf BCD, WinNTSetup)\n");
+
+    // Verify EasyBCD / BOOTICE VHDX & WIM RAMDisk binary BCD device encoders + Menu Manager
+    winpe::bootutil::BcdPartitionLocator demoLoc{ true, true, "11223344-5566-7788-99aa-bbccddeeff01", "33445566-7788-99aa-bbcc-ddeeff000002", 0, 0 };
+    auto vhdDev = winpe::bootutil::BuildVhdBcdDevice(demoLoc, "E:\\Windows11_ToGo.vhdx");
+    auto wimDev = winpe::bootutil::BuildRamdiskBcdDevice(demoLoc, "E:\\sources\\boot.wim");
+    std::string vhdDesc = winpe::bootutil::DescribeBcdDeviceBytes(vhdDev.data(), vhdDev.size());
+    std::string wimDesc = winpe::bootutil::DescribeBcdDeviceBytes(wimDev.data(), wimDev.size());
+    if (vhdDesc.find("vhd=[host]\\Windows11_ToGo.vhdx") == std::string::npos ||
+        wimDesc.find("ramdisk=[host]\\sources\\boot.wim") == std::string::npos) {
+        printf("[FAIL] EasyBCD VHD/RAMDisk BCD device encoder mismatch (%s | %s)\n", vhdDesc.c_str(), wimDesc.c_str());
+        return 1;
+    }
+    // Verify WinNTSetup Boot-Only readiness check
+    auto boLights = winpe::winnt::EvaluateWinNtReadinessWin32("", "", "", false, true);
+    if (boLights.sourceLight != 2) {
+        printf("[FAIL] WinNTSetup Boot-Only readiness check mismatch\n");
+        return 1;
+    }
+    printf("[PASS] Pure C++ boot/disk utils + EasyBCD/BOOTICE + WinNTSetup Boot-Only verified\n");
     printf("ALL SELF-TESTS PASSED.\n");
     return 0;
 }
@@ -1987,6 +2316,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         SetDlgItemTextW(hwnd, IDC_WN_COMBO_BOOT,    L"W:\\  [ESP | FAT32 | 96.0 MB free / 100.0 MB]");
         SetDlgItemTextW(hwnd, IDC_WN_COMBO_INSTALL, L"E:\\  [Windows11 | NTFS | 118.4 GB free / 128.0 GB]");
         g_app.wnLights = { 2, "Ready", 2, "Ready", 2, "Ready" };
+
+        HWND hEnt = GetDlgItem(hwnd, IDC_BCD_COMBO_ENTRIES);
+        SendMessageW(hEnt, CB_RESETCONTENT, 0, 0);
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"[1] * Windows 11 Pro (x64)  [Windows]");
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"[2]   WinPE 11 Persistent Disk  [WinPE]");
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"[3]   Windows 11 To-Go  [VHDX]");
+        SendMessageW(hEnt, CB_ADDSTRING, 0, (LPARAM)L"[4]   HBCD PE Rescue  [WIM RAMDisk]");
+        SendMessageW(hEnt, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessageW(hwnd, IDC_BCD_CHK_LEGACYMENU, BM_SETCHECK, BST_CHECKED, 0);
+        SendDlgItemMessageW(hwnd, IDC_BCD_CHK_DETECTHAL,  BM_SETCHECK, BST_CHECKED, 0);
+        SetDlgItemTextW(hwnd, IDC_BCD_COMBO_ESP, L"W:\\  [ESP | FAT32 | 96.0 MB free]");
         SendDlgItemMessageW(hwnd, IDC_PROGRESS, PBM_SETPOS, 100, 0);
     };
 

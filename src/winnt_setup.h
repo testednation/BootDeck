@@ -54,6 +54,8 @@ struct WinNtSetupOptions {
     std::string bootDrive;                // Boot/ESP partition drive (e.g. "W:" or "E:")
     std::string installDrive;             // Target OS drive (e.g. "E:\\") or VHDX path if installToVhd
     bool        installToVhd    = false;  // Create & install directly into a VHD/VHDX
+    bool        bootOnly        = false;  // Install/repair ONLY UEFI/BIOS bootloader for existing \Windows (skip WIM apply!)
+    bool        applyTweaksOnBootOnly = false; // Optional: also apply checked offline registry tweaks in Boot-Only mode
     int         vhdSizeMb       = 30720;  // Default 30 GB expandable VHDX for full Windows
     CompactMode compactMode     = CompactMode::None;
     std::string firmwareMode    = "ALL";  // "ALL", "UEFI", "BIOS"
@@ -259,11 +261,15 @@ static inline ReadinessLights EvaluateWinNtReadinessWin32(
     const std::string& srcPath,
     const std::string& bootDrive,
     const std::string& installDrive,
-    bool isVhdMode)
+    bool isVhdMode,
+    bool isBootOnly = false)
 {
     ReadinessLights r;
     // 1. Source WIM/ESD
-    if (!srcPath.empty()) {
+    if (isBootOnly) {
+        r.sourceLight = 2;
+        r.sourceHint  = "Skipped — Boot-Only mode (uses existing \\Windows on Install Drive)";
+    } else if (!srcPath.empty()) {
         std::wstring ws = WnUtf8ToW(srcPath);
         DWORD a = GetFileAttributesW(ws.c_str());
         if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -307,7 +313,7 @@ static inline ReadinessLights EvaluateWinNtReadinessWin32(
     }
 
     // 3. Install Drive / VHDX
-    if (isVhdMode) {
+    if (isVhdMode && !isBootOnly) {
         if (!installDrive.empty()) {
             r.installLight = 2;
             r.installHint  = "Ready (will create new VHD/VHDX at target path)";
@@ -322,7 +328,14 @@ static inline ReadinessLights EvaluateWinNtReadinessWin32(
             std::string fsU = bootutil::DpWToUtf8(fs);
             char fb[96];
             snprintf(fb, sizeof(fb), "%s (%s, %.1f GB free)", installDrive.substr(0, 2).c_str(), fsU.c_str(), freeGb);
-            if (_stricmp(fsU.c_str(), "NTFS") != 0) {
+            if (isBootOnly) {
+                bool hasWin = (GetFileAttributesW((ir + L"Windows\\System32\\winload.efi").c_str()) != INVALID_FILE_ATTRIBUTES ||
+                               GetFileAttributesW((ir + L"Windows\\System32\\Boot\\winload.efi").c_str()) != INVALID_FILE_ATTRIBUTES ||
+                               GetFileAttributesW((ir + L"Windows\\System32\\winload.exe").c_str()) != INVALID_FILE_ATTRIBUTES);
+                r.installLight = hasWin ? 2 : 0;
+                r.installHint  = hasWin ? (std::string("Ready (Existing \\Windows detected on ") + installDrive.substr(0, 2) + ")")
+                                        : (std::string("No \\Windows installation found on ") + installDrive.substr(0, 2));
+            } else if (_stricmp(fsU.c_str(), "NTFS") != 0) {
                 r.installLight = 0;
                 r.installHint  = std::string(fb) + " — Windows requires NTFS!";
             } else if (freeGb < 12.0) {
@@ -337,7 +350,7 @@ static inline ReadinessLights EvaluateWinNtReadinessWin32(
     return r;
 }
 
-// Execute complete WinNTSetup-style Windows 7-11 OS Deployment!
+// Execute complete WinNTSetup-style Windows 7-11 OS Deployment (or Boot-Only Repair/Install!)
 static inline PatchResult ExecuteWinNtSetupWin32(
     const WinNtSetupOptions& opt,
     LogCallback onLog,
@@ -350,6 +363,46 @@ static inline PatchResult ExecuteWinNtSetupWin32(
     WnEnablePriv(SE_BACKUP_NAME);
     WnEnablePriv(SE_RESTORE_NAME);
     WnEnablePriv(SE_MANAGE_VOLUME_NAME);
+
+    if (opt.bootOnly) {
+        log("=== WinNTSetup Boot-Only Mode (Native C++17 bcdboot + bootsect) ===");
+        prog(10, "Inspecting existing Windows installation on " + opt.installDrive + "...");
+        std::wstring targetRoot = WnUtf8ToW(opt.installDrive);
+        if (targetRoot.size() == 2 && targetRoot[1] == L':') targetRoot += L"\\";
+        std::wstring winDir = targetRoot + L"Windows";
+        if (GetFileAttributesW(winDir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            res.summary = "Boot-Only failed: no \\Windows directory found on " + opt.installDrive;
+            log("[ERROR] " + res.summary);
+            return res;
+        }
+        DetectedWinPeProfile prof = InspectWinPeTargetOrSource(bootutil::DpWToUtf8(targetRoot), 1);
+        res.profile = prof;
+        bool isWinPeTarget = (GetFileAttributesW((winDir + L"\\System32\\winpeshl.ini").c_str()) != INVALID_FILE_ATTRIBUTES ||
+                              GetFileAttributesW((winDir + L"\\System32\\WinPEPersistSvc.exe").c_str()) != INVALID_FILE_ATTRIBUTES);
+        std::string edName = opt.bootMenuTitle.empty()
+            ? (isWinPeTarget ? (prof.distroLabel + " (Persistent Disk)") : ("Windows (" + prof.osLabel + ")"))
+            : opt.bootMenuTitle;
+        log("[INFO] Existing OS  : " + prof.osLabel + " [" + prof.archLabel + "]" + (isWinPeTarget ? " (WinPE)" : " (Full Windows)"));
+        log("[INFO] Boot Target  : " + (opt.bootDrive.empty() ? opt.installDrive : opt.bootDrive) + " (Firmware=" + opt.firmwareMode + ")");
+
+        std::wstring espDriveW = opt.bootDrive.empty() ? targetRoot.substr(0, 2) : WnUtf8ToW(opt.bootDrive).substr(0, 2);
+        prog(55, "Installing UEFI/BIOS bootloader & BCD natively (zero external EXEs)...");
+        bootutil::NativeBcdBootOptions bopt;
+        bopt.winDir       = winDir;
+        bopt.espDrive     = espDriveW;
+        bopt.firmwareMode = opt.firmwareMode;
+        bopt.description  = edName;
+        bopt.locale       = opt.locale;
+        bopt.winpeMode    = isWinPeTarget;
+        bopt.archCode     = prof.archCode;
+        bool ok = bootutil::RunNativeBcdBootWin32(bopt, onLog);
+        res.success = ok;
+        res.summary = ok ? ("Installed bootloader only for " + opt.installDrive + " -> " + bootutil::DpWToUtf8(espDriveW))
+                         : "Boot-Only installation failed (check target \\Windows & ESP drive).";
+        prog(100, ok ? "Boot-Only Complete!" : "Boot-Only Failed.");
+        log("=== " + res.summary + " ===");
+        return res;
+    }
 
     log("=== WinNTSetup Mode (Native C++17 Studio v" WPP_VERSION_STR ") ===");
     prog(5, "Inspecting source Windows WIM/ESD metadata...");

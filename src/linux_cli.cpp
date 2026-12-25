@@ -707,6 +707,47 @@ static int RunNativeBootUtilSelfTests() {
     }
     printf("[PASS] Pure C++ regf BCD synthesis + bcdboot/bcdedit round-trip verified\n");
 
+    // 4b. EasyBCD / BOOTICE BCD Studio round-trip (VHDX, WIM RAMDisk, Move Up/Down, Clone, Backup/Restore, Remove)
+    {
+        std::string bakPath = tmpDir + "/BCD.bak";
+        std::string bErr;
+        if (!winpe::bootutil::BackupBcdStoreFile(bcdPath, bakPath, bErr)) {
+            fprintf(stderr, "[FAIL] BackupBcdStoreFile failed: %s\n", bErr.c_str()); return 1;
+        }
+        winpe::bootutil::BcdStore eb;
+        if (!eb.Open(bcdPath, true)) { fprintf(stderr, "[FAIL] Open BCD for EasyBCD test failed\n"); return 1; }
+        winpe::bootutil::BcdPartitionLocator hostLoc{ true, true, "11223344-5566-7788-99aa-bbccddeeff01", "33445566-7788-99aa-bbcc-ddeeff000002", 0, 0 };
+        std::string gVhd = eb.AddVhdBootEntry("Windows 11 VHDX", hostLoc, "E:\\Win11.vhdx", true, false);
+        std::string gWim = eb.AddWimRamdiskBootEntry("HBCD RAMDisk", hostLoc, "E:\\sources\\boot.wim", "\\Boot\\boot.sdi", true, false);
+        std::string gCln = eb.CloneEntry(gVhd, "Windows 11 VHDX Safe");
+        bool moved = eb.MoveEntryInDisplayOrder(gWim, -1);
+        eb.SetElementInt64(gCln, "250000c2", 0u); // Legacy F8
+        eb.SetElementInt64(gCln, "25000080", 0u); // SafeBoot Minimal
+        bool saved = eb.CommitAndClose();
+        if (gVhd.empty() || gWim.empty() || gCln.empty() || !moved || !saved) {
+            fprintf(stderr, "[FAIL] EasyBCD/BOOTICE BCD write failed\n"); return 1;
+        }
+
+        winpe::bootutil::BcdStore ebR;
+        if (!ebR.Open(bcdPath, false)) { fprintf(stderr, "[FAIL] Reopen BCD failed\n"); return 1; }
+        auto entries = ebR.ListBootEntries();
+        ebR.Close();
+        if (entries.size() != 4 || entries[1].guid != gWim || entries[1].entryKind != "WIM RAMDisk" ||
+            entries[2].guid != gVhd || entries[2].entryKind != "VHDX" ||
+            !entries[3].legacyMenu || !entries[3].safeBoot) {
+            fprintf(stderr, "[FAIL] EasyBCD/BOOTICE ListBootEntries verification mismatch (count=%zu)\n", entries.size());
+            return 1;
+        }
+        // Verify RemoveEntryFromBootMenu + RestoreBcdStoreFile
+        if (winpe::bootutil::RunNativeBcdEdit({ "/store", bcdPath, "/remove", gCln }, nullptr) != 0) {
+            fprintf(stderr, "[FAIL] /remove failed\n"); return 1;
+        }
+        if (!winpe::bootutil::RestoreBcdStoreFile(bakPath, bcdPath, bErr)) {
+            fprintf(stderr, "[FAIL] RestoreBcdStoreFile failed: %s\n", bErr.c_str()); return 1;
+        }
+        printf("[PASS] EasyBCD & BOOTICE BCD Studio verified (VHDX, WIM RAMDisk, MoveUp, Clone, LegacyF8/SafeBoot, Remove, Backup/Restore)\n");
+    }
+
     // 5. Pure C++ diskpart script engine test
     std::string dpImg = tmpDir + "/test_dp.img";
     std::vector<std::string> dpScript = {
@@ -731,7 +772,7 @@ static int RunNativeBootUtilSelfTests() {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        printf("WinPE Disk Patcher (Linux CLI) v%s — WinPE 7-11 + Native C++ Boot/Disk Utils\n"
+        printf("WinPE & WinNT Disk Studio (Linux CLI) v%s — WinPE 7-11 + EasyBCD/BOOTICE + Native C++ Boot/Disk Utils\n"
                "Usage:\n"
                "  %s --version\n"
                "  %s --self-test\n"
@@ -740,8 +781,8 @@ int main(int argc, char** argv) {
                "  %s --patch-dir <extracted_winpe_dir>\n"
                "  %s --audit <extracted_winpe_dir>\n"
                "  %s --build-disk <boot.wim> <out_disk.img> [size_mb]\n"
-               "Native C++ Boot & Disk Utilities:\n"
-               "  %s --bcdedit [/createstore <bcd> | /store <bcd> /enum|/set|/deletevalue|/create|/delete|/default|/timeout]\n"
+               "Native C++ Boot & Disk Utilities (EasyBCD / BOOTICE / bcdboot / diskpart / bootsect):\n"
+               "  %s --bcdedit [/createstore <bcd> | /store <bcd> /enum|/set|/deletevalue|/addwin|/addvhd|/addwim|/moveup|/movedown|/clone|/remove|/backup|/restore|/default|/timeout]\n"
                "  %s --bcdboot <bcd_out> <disk_guid> <esp_guid> <os_guid> [UEFI|BIOS] [desc]\n"
                "  %s --diskpart [/s <script.txt> | -c \"cmd1;cmd2;...\"]\n"
                "  %s --bootsect [/nt60] <disk_or_vol_img> [/mbr]\n"

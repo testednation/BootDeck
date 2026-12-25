@@ -1,5 +1,5 @@
 # WinPE & WinNT Disk Studio (WinPE 7-11 + WinNTSetup + Native C++ Boot/Disk Utils) - Build System
-VERSION := 2.0.0
+VERSION := 2.1.0
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres
