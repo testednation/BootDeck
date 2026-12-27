@@ -19,43 +19,48 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/gui_tab1_winpe.png" alt="BootDeck — Tab 1: WinPE Persistent Installer" />
+  <img src="screenshots/gui_tab0_easysetup.png" alt="BootDeck — Tab 1: Beginner Easy Setup Wizard (Auto ISO/WIM + Auto BIOS/UEFI)" />
 </p>
 
 ---
 
 ## Highlights
 
-- **Colorful, Beginner-Friendly 5-Tab Deck UI with Rich Tooltips** — hover over **any** tab, button, dropdown, text field, or checkbox for plain-English beginner guidance, paired with **live Green / Amber / Red traffic-light readiness dots** and a contextual tip bar.
-- **Full WinNTSetup-Style Windows 7–11 OS Installer + Boot-Only Repair (`Tab 2`)** — auto-reads every edition from `install.wim` / `install.esd`, supports **Install Boot Only (Skip WIM)** to install/repair UEFI & Legacy BIOS bootloaders for any existing `\Windows` drive, **CompactOS** (`XPRESS4K / 8K / 16K / LZX`), **VHD/VHDX OS Install**, **1-Click Beginner `unattend.xml`** (skip OOBE + local Admin account), **Windows 11 TPM 2.0 / Secure Boot / RAM / CPU & Microsoft Account (`BypassNRO`) bypasses**, **Offline Tweaks** (BitLocker off, Classic Win11 Context Menu, Show Extensions, Telemetry/Hibernation toggles), **Offline Drivers**, and **`$OEM$` folders**.
-- **EasyBCD & BOOTICE Visual BCD Studio (`Tab 3`)** — ordered **Boot Menu Manager** (`Load Menu`, **Move Up / Down**, **Set Default**, **Clone Entry**, **Delete**, **Backup / Restore BCD** with `regf` verification), **1-Click Entry Creators** for **Windows OS**, **Flat-Boot WinPE**, **Native VHD/VHDX Boot** (`vhd=[host]\disk.vhdx`), and **WIM RAMDisk Boot** (`ramdisk=[host]\boot.wim,{ramdiskoptions}`), **Quick BOOTICE Toggles** (`Legacy F8 Menu`, `WinPE`, `NoIntegrity`, `TestSigning`, `DetectHAL`, `SafeBoot`, `Timeout`), **Live Motherboard UEFI NVRAM Inspector** (`BootOrder` / `Boot0000..BootFFFF` via stock `kernel32.dll`), plus **Native C++ `bcdboot`** and a **33-element BOOTICE Expert Editor**.
-- **Permanent WinPE 7–11 Disk Installer (`Tab 1`)** — turns **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **Xemom1 Universal WinPE (`W8PE/*.wim` + `PeSoft`)**, **Win10XPE / PhoenixPE**, **Gandalf**, **MediCat**, **Win7PE SE**, and **Microsoft ADK** into permanent flat-boot disk installations with zero kernel drivers (`WinPEPersistSvc.exe` x64/x86 embedded).
-- **Complete Native C++17 GUI & CLI for ALL Boot & Disk Utilities (`Tabs 3–5`)** — implements **`bcdboot`**, **`bcdedit`** (with scratch **`regf` BCD hive synthesis**), **`diskpart` + VHD/VHDX manager** (`virtdisk.dll` + `IOCTL_DISK` + `fmifs.dll`), **`bootsect /nt60`**, **pure C++ UEFI FAT32 formatter (`mkfat32`)**, and **native `wimgapi.dll` WIM applier** — works even inside stripped WinPE images where `bcdboot.exe`, `bcdedit.exe`, `diskpart.exe`, `bootsect.exe`, and `dism.exe` do not exist.
+- **Beginner Windows Setup ("Easy Setup") Wizard (`Tab 1`, Default Screen)** — drop or browse **any** Windows 7–11 `.ISO`, WinPE `.ISO` (`HBCD_PE`, `Sergei Strelec`, `Xemom1`, `XPE`, `ADK`), `.WIM`, or `.ESD`! Uses native `virtdisk.dll` ISO mounting + a **pure C++ ISO-9660/Joliet/UDF 1.02 reader fallback** to auto-detect WinPE vs Regular Windows editions, **automatically configures BIOS / UEFI** (including discovering and temporarily mounting hidden unlettered GPT EFI System Partitions!), and gives 1-click checkboxes for **Test Mode (`testsigning`)**, **No Integrity Checks (`nointegritychecks`)**, **Legacy F8 Menu**, **Detect HAL**, **Hypervisor Off**, **Kernel Debug**, **SOS Boot**, and **Boot Log**.
+- **Colorful, Beginner-Friendly 6-Tab Deck UI with Rich Tooltips** — hover over **any** tab, button, dropdown, text field, or checkbox for plain-English beginner guidance, paired with a live 3-step checkmark wizard bar, **Green / Amber / Red traffic-light readiness dots**, and drag-and-drop ISO/WIM support.
+- **Permanent WinPE 7–11 Disk Installer (`Tab 2`)** — turns **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **Xemom1 Universal WinPE (`W8PE/*.wim` + `PeSoft`)**, **Win10XPE / PhoenixPE**, **Gandalf**, **MediCat**, **Win7PE SE**, and **Microsoft ADK** into permanent flat-boot disk installations with zero kernel drivers (`WinPEPersistSvc.exe` x64/x86 embedded).
+- **Full WinNTSetup-Style Windows 7–11 OS Installer + Boot-Only Repair (`Tab 3`)** — auto-reads every edition from `install.wim` / `install.esd`, supports **Install Boot Only (Skip WIM)** to install/repair UEFI & Legacy BIOS bootloaders for any existing `\Windows` drive, **CompactOS** (`XPRESS4K / 8K / 16K / LZX`), **VHD/VHDX OS Install**, **1-Click Beginner `unattend.xml`** (skip OOBE + local Admin account), **Windows 11 TPM 2.0 / Secure Boot / RAM / CPU & Microsoft Account (`BypassNRO`) bypasses**, **Offline Tweaks** (BitLocker off, Classic Win11 Context Menu, Show Extensions, Telemetry/Hibernation toggles), **Offline Drivers**, and **`$OEM$` folders**.
+- **EasyBCD & BOOTICE Visual BCD Studio (`Tab 4`)** — ordered **Boot Menu Manager** (`Load Menu`, **Move Up / Down**, **Set Default**, **Clone Entry**, **Delete**, **Backup / Restore BCD** with `regf` verification), **1-Click Entry Creators** for **Windows OS**, **Flat-Boot WinPE**, **Native VHD/VHDX Boot** (`vhd=[host]\disk.vhdx`), and **WIM RAMDisk Boot** (`ramdisk=[host]\boot.wim,{ramdiskoptions}`), **Quick BOOTICE Toggles** (`Legacy F8 Menu`, `WinPE`, `NoIntegrity`, `TestSigning`, `DetectHAL`, `SafeBoot`, `Timeout`), **Live Motherboard UEFI NVRAM Inspector** (`BootOrder` / `Boot0000..BootFFFF` via stock `kernel32.dll`), plus **Native C++ `bcdboot`** and a **38-element BOOTICE Expert Editor**.
+- **Complete Native C++17 GUI & CLI for ALL Boot & Disk Utilities (`Tabs 4–6`)** — implements **`bcdboot`**, **`bcdedit`** (with scratch **`regf` BCD hive synthesis**), **`diskpart` + VHD/VHDX manager** (`virtdisk.dll` + `IOCTL_DISK` + `fmifs.dll`), **`bootsect /nt60`**, **pure C++ UEFI FAT32 formatter (`mkfat32`)**, and **native `wimgapi.dll` WIM/ESD applier** — works even inside stripped WinPE images where `bcdboot.exe`, `bcdedit.exe`, `diskpart.exe`, `bootsect.exe`, and `dism.exe` do not exist.
 - **Zero External Dependencies** — statically compiled C++17 importing **only 10 stock Windows DLLs** (`ADVAPI32`, `COMCTL32`, `comdlg32`, `GDI32`, `gdiplus`, `KERNEL32`, `msvcrt`, `ole32`, `SHELL32`, `USER32`), running natively from **Windows 7 SP1 through Windows 11**.
 
 ---
 
-## 1. BootDeck GUI Tour (All 5 Color-Coded Tabs)
+## 1. BootDeck GUI Tour (All 6 Color-Coded Tabs)
 
-### Tab 1 — WinPE Persistent Installer *(Sky Blue)*
-Install any WinPE 7–11 WIM/ESD to an NTFS partition or bootable VHDX with FBWF disabled, 27 boot-start storage drivers, embedded `WinPEPersistSvc.exe` (x64/x86), automatic ISO companion copy (`Programs`, `HBCD_PE`, `PeSoft`, `MInst`), and `X:\`/`Y:\` mapping:
-![Tab 1: WinPE Persistent Installer](screenshots/gui_tab1_winpe.png)
+### Tab 1 — Easy Setup: Beginner Windows / WinPE Wizard *(Royal Blue — Default)*
+Pick or drag-and-drop **any** Windows 7–11 `.ISO`, WinPE `.ISO` (`HBCD_PE`, `Strelec`, `Xemom1`, `ADK`), `.WIM`, or `.ESD`, pick your target drive (or **New VHDX**), toggle **Test Mode**, **No Integrity Checks**, **Legacy F8 Menu**, **Detect HAL**, **Hypervisor Off**, **Kernel Debug**, **SOS Boot**, or **Boot Log**, and click **Install Now ->**. BootDeck auto-detects WinPE vs Regular Windows and automatically configures BIOS/UEFI (including auto-mounting hidden GPT EFI System Partitions!):
+![Tab 1: Beginner Easy Setup Wizard](screenshots/gui_tab0_easysetup.png)
 
-### Tab 2 — WinNTSetup OS Deployer + Boot-Only Mode *(Emerald Green / Amber)*
+### Tab 2 — WinPE Pro Persistent Installer *(Sky Blue)*
+Advanced WinPE 7–11 WIM/ESD installer with granular FBWF, 27 boot-start storage drivers, embedded `WinPEPersistSvc.exe` (x64/x86), automatic ISO companion copy (`Programs`, `HBCD_PE`, `PeSoft`, `MInst`), and `X:\`/`Y:\` mapping:
+![Tab 2: WinPE Pro Persistent Installer](screenshots/gui_tab1_winpe.png)
+
+### Tab 3 — WinNTSetup OS Deployer + Boot-Only Mode *(Emerald Green / Amber)*
 Deploy full Windows 7, 8, 8.1, 10, or 11 (`install.wim` / `install.esd`) OR click **Install Boot Only (Repair)** (or check **Boot Only (Skip WIM)**) to auto-detect an existing `\Windows` installation and install/repair UEFI & Legacy BIOS bootloaders without touching your OS files. Includes **live Green/Amber/Red readiness lights**, CompactOS compression, direct VHDX deployment, **Win11 TPM/SecureBoot/RAM/MSA bypasses**, **1-click Beginner `unattend.xml`**, classic context menu, offline drivers, and `$OEM$` support:
-![Tab 2: WinNTSetup OS Deployer](screenshots/gui_tab2_winntsetup.png)
+![Tab 3: WinNTSetup OS Deployer](screenshots/gui_tab2_winntsetup.png)
 
-### Tab 3 — BCD Studio: EasyBCD & BOOTICE + Native `bcdboot` / `bcdedit` *(Violet / Indigo)*
-Full visual BCD manager inspired by **EasyBCD** and **BOOTICE**: load any BCD store, reorder entries (**Up / Down**), **Set Default**, **Clone**, **Delete**, **Backup / Restore**, add **Windows OS**, **WinPE Disk**, **Native VHD/VHDX Boot** (`vhd=[host]\disk.vhdx`), or **WIM RAMDisk Boot** (`ramdisk=[host]\boot.wim,{ramdiskoptions}`), toggle **Legacy F8 Menu / WinPE / NoIntegrity / TestSigning / DetectHAL / SafeBoot**, inspect live **UEFI NVRAM** (`BootOrder` / `Boot####`), deploy UEFI/BIOS boot files via native **`bcdboot`**, or edit all 33 elements in the **BOOTICE Expert Editor**:
-![Tab 3: BCD Studio](screenshots/gui_tab3_bcd.png)
+### Tab 4 — BCD Studio: EasyBCD & BOOTICE + Native `bcdboot` / `bcdedit` *(Violet / Indigo)*
+Full visual BCD manager inspired by **EasyBCD** and **BOOTICE**: load any BCD store, reorder entries (**Up / Down**), **Set Default**, **Clone**, **Delete**, **Backup / Restore**, add **Windows OS**, **WinPE Disk**, **Native VHD/VHDX Boot** (`vhd=[host]\disk.vhdx`), or **WIM RAMDisk Boot** (`ramdisk=[host]\boot.wim,{ramdiskoptions}`), toggle **Legacy F8 Menu / WinPE / NoIntegrity / TestSigning / DetectHAL / SafeBoot**, inspect live **UEFI NVRAM** (`BootOrder` / `Boot####`), deploy UEFI/BIOS boot files via native **`bcdboot`**, or edit all 38 elements in the **BOOTICE Expert Editor**:
+![Tab 4: BCD Studio](screenshots/gui_tab3_bcd.png)
 
-### Tab 4 — DiskPart & VHD/VHDX Manager *(Amber)*
+### Tab 5 — DiskPart & VHD/VHDX Manager *(Amber)*
 Inspect physical disks and volumes via Win32 IOCTLs, create/partition/format/mount/detach GPT (UEFI) or MBR (BIOS) VHDXs via `virtdisk.dll` + `fmifs.dll`, or run `diskpart` scripts with 1-click beginner presets:
-![Tab 4: DiskPart & VHD Manager](screenshots/gui_tab4_diskpart.png)
+![Tab 5: DiskPart & VHD Manager](screenshots/gui_tab4_diskpart.png)
 
-### Tab 5 — BootSect, Pure C++ FAT32 & `wimgapi` Tools *(Rose / Amber / Emerald)*
+### Tab 6 — BootSect, Pure C++ FAT32 & `wimgapi` Tools *(Rose / Amber / Emerald)*
 Write authentic NT60 MBR/VBR boot sectors (`bootsect /nt60`), create strict UEFI 2.10 FAT32 ESP images (`mkfat32` with BPB, FSInfo, dual FATs & VFAT long filenames), and inspect or extract WIM/ESD images natively via `wimgapi.dll` (zero `dism.exe` needed):
-![Tab 5: BootSect, FAT32 & WIM Tools](screenshots/gui_tab5_tools.png)
+![Tab 6: BootSect, FAT32 & WIM Tools](screenshots/gui_tab5_tools.png)
 
 ---
 

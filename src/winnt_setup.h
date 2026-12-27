@@ -82,7 +82,18 @@ struct WinNtSetupOptions {
 
     // Optional Drivers & $OEM$ folders
     std::string driversDir;               // Folder containing .inf drivers to inject
-    std::string oemDir;                   // $OEM$ folder ($$ -> \Windows, $1 -> root)
+    std::string oemDir;                   // $OEM$ folder ($$ -> \Windows, $1 -> target root)
+
+    // Bootloader & Kernel BCD Flags (Test Mode, Integrity Checks, Legacy F8, Hypervisor, Debug, SOS, Boot Log)
+    bool        configureBoot         = true;
+    bool        bcdTestSigning        = false;
+    bool        bcdNoIntegrityChecks  = false;
+    bool        bcdLegacyBootMenu     = false;
+    bool        bcdDetectHal          = true;
+    bool        bcdDisableHypervisor  = false;
+    bool        bcdKernelDebug        = false;
+    bool        bcdVerboseSos         = false;
+    bool        bcdBootLog            = false;
 };
 
 // Traffic-light readiness indicator (WinNTSetup-style visual feedback for beginners)
@@ -584,16 +595,26 @@ static inline PatchResult ExecuteWinNtSetupWin32(
     }
 
     // 6. Native C++ bcdboot + bcdedit + bootsect Bootloader Installation (winpeMode = false for full Windows!)
-    prog(90, "Installing UEFI/BIOS bootloader natively (C++ bcdboot + bootsect)...");
-    bootutil::NativeBcdBootOptions bopt;
-    bopt.winDir       = targetRoot + L"Windows";
-    bopt.espDrive     = espDriveW;
-    bopt.firmwareMode = opt.firmwareMode;
-    bopt.description  = opt.bootMenuTitle.empty() ? edName : opt.bootMenuTitle;
-    bopt.locale       = opt.locale;
-    bopt.winpeMode    = false; // Full Windows OS boot!
-    bopt.archCode     = prof.archCode;
-    bootutil::RunNativeBcdBootWin32(bopt, onLog);
+    if (opt.configureBoot) {
+        prog(90, "Installing UEFI/BIOS bootloader natively (C++ bcdboot + bootsect)...");
+        bootutil::NativeBcdBootOptions bopt;
+        bopt.winDir            = targetRoot + L"Windows";
+        bopt.espDrive          = espDriveW;
+        bopt.firmwareMode      = opt.firmwareMode;
+        bopt.description       = opt.bootMenuTitle.empty() ? edName : opt.bootMenuTitle;
+        bopt.locale            = opt.locale;
+        bopt.winpeMode         = false; // Full Windows OS boot!
+        bopt.archCode          = prof.archCode;
+        bopt.testSigning       = opt.bcdTestSigning;
+        bopt.noIntegrityChecks = opt.bcdNoIntegrityChecks;
+        bopt.legacyBootMenu    = opt.bcdLegacyBootMenu;
+        bopt.detectHal         = opt.bcdDetectHal;
+        bopt.disableHypervisor = opt.bcdDisableHypervisor;
+        bopt.kernelDebug       = opt.bcdKernelDebug;
+        bopt.verboseSos        = opt.bcdVerboseSos;
+        bopt.bootLog           = opt.bcdBootLog;
+        bootutil::RunNativeBcdBootWin32(bopt, onLog);
+    }
 
     if (mountedVhd) {
         if (!espDriveW.empty() && espDriveW != targetRoot.substr(0, 2)) {

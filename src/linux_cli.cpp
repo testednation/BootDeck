@@ -20,6 +20,7 @@
 #include "regf_hive.h"
 #include "bcd_utils.h"
 #include "win_diskpart.h"
+#include "iso_wim_auto.h"
 
 namespace winpe {
 
@@ -835,7 +836,29 @@ int main(int argc, char** argv) {
         printf("[PASS] Size & compatibility analyzer (%zu bytes)\n", why.size());
 
         if (RunNativeBootUtilSelfTests() != 0) return 1;
+        {
+            winpe::WimImageEntry peImg; peImg.installType = "WindowsPE"; peImg.name = "HBCD_PE"; peImg.archCode = 9;
+            winpe::WimImageEntry winImg; winImg.installType = "Client"; winImg.editionId = "Professional"; winImg.name = "Windows 11 Pro"; winImg.archCode = 9;
+            if (winpe::easy::ClassifyWimImageKind(peImg, "sources/boot.wim") != winpe::easy::InstallKind::WinPE ||
+                winpe::easy::ClassifyWimImageKind(winImg, "sources/install.wim") != winpe::easy::InstallKind::RegularWindows) {
+                fprintf(stderr, "[FAIL] Easy Setup WinPE vs Regular Windows classifier failed\n");
+                return 1;
+            }
+            printf("[PASS] Easy Setup ISO/WIM classifier verified (WinPE vs Regular Windows)\n");
+        }
         printf("ALL SELF-TESTS PASSED.\n");
+        return 0;
+    }
+    if (cmd == "--inspect-iso" && argc >= 3) {
+        auto sa = winpe::easy::AnalyzeInstallSource(argv[2]);
+        if (!sa.valid) {
+            fprintf(stderr, "[FAIL] %s\n", sa.error.c_str());
+            return 1;
+        }
+        printf("=== BootDeck Easy Setup Source Analysis (%s, %zu image(s)) ===\n", sa.fsType.c_str(), sa.images.size());
+        for (size_t k = 0; k < sa.images.size(); ++k) {
+            printf("  %s [%zu] %s\n", ((int)k == sa.recommendedIdx ? "*" : " "), k, sa.images[k].displayLabel.c_str());
+        }
         return 0;
     }
     if (cmd == "--bcdedit") {

@@ -243,6 +243,7 @@ static inline const std::vector<BcdElementDef>& GetBcdElementTable() {
         { "nointegritychecks",      "16000048", 6 },
         { "testsigning",            "16000049", 6 },
         { "highestmode",            "16000054", 6 },
+        { "flightsigning",          "1600007e", 6 },
         { "osdevice",               "21000001", 1 },
         { "systemroot",             "22000002", 2 },
         { "default",                "23000003", 3 },
@@ -253,10 +254,14 @@ static inline const std::vector<BcdElementDef>& GetBcdElementTable() {
         { "pae",                    "25000021", 5 },
         { "safeboot",               "25000080", 5 },
         { "bootmenupolicy",         "250000c2", 5 },
+        { "hypervisorlaunchtype",   "250000f0", 5 },
         { "detecthal",              "26000010", 6 },
         { "displaybootmenu",        "26000020", 6 },
         { "winpe",                  "26000022", 6 },
         { "safebootalternateshell", "26000081", 6 },
+        { "sos",                    "26000090", 6 },
+        { "bootlog",                "26000091", 6 },
+        { "debug",                  "260000a0", 6 },
         { "ems",                    "260000b0", 6 },
         { "optionsedit",            "260000c4", 6 },
         { "ramdisksdidevice",       "31000003", 1 },
@@ -1713,8 +1718,13 @@ struct FlatBootBcdConfig {
     std::string locale            = "en-US";
     bool        winpeMode         = true;
     bool        detectHal         = true;
-    bool        noIntegrityChecks = true;
-    bool        testSigning       = true;
+    bool        noIntegrityChecks = false;
+    bool        testSigning       = false;
+    bool        legacyBootMenu    = false;
+    bool        disableHypervisor = false;
+    bool        kernelDebug       = false;
+    bool        verboseSos        = false;
+    bool        bootLog           = false;
     uint64_t    timeoutSec        = 0;
 };
 
@@ -1776,12 +1786,25 @@ static inline bool PopulateFlatBootBcdStore(const FlatBootBcdConfig& cfg, LogCal
     bcd.SetElementBool(kBcdGuidDefaultOs,   "26000010", cfg.detectHal);
     bcd.SetElementBool(kBcdGuidDefaultOs,   "26000022", cfg.winpeMode);
     bcd.SetElementInt64(kBcdGuidDefaultOs,  "25000020", 0u); // nx = OptIn
+    if (cfg.legacyBootMenu)    bcd.SetElementInt64(kBcdGuidDefaultOs, "250000c2", 0u); // Legacy F8 menu
+    if (cfg.disableHypervisor) bcd.SetElementInt64(kBcdGuidDefaultOs, "250000f0", 0u); // hypervisorlaunchtype = Off
+    if (cfg.kernelDebug)       bcd.SetElementBool(kBcdGuidDefaultOs,  "260000a0", true);
+    if (cfg.verboseSos)        bcd.SetElementBool(kBcdGuidDefaultOs,  "26000090", true);
+    if (cfg.bootLog)           bcd.SetElementBool(kBcdGuidDefaultOs,  "26000091", true);
 
     bool ok = bcd.CommitAndClose();
     if (ok) {
+        std::string flags = "winpe=" + std::string(cfg.winpeMode ? "yes" : "no") +
+                            ", detecthal=" + (cfg.detectHal ? "yes" : "no");
+        if (cfg.testSigning)       flags += ", testsigning=yes";
+        if (cfg.noIntegrityChecks) flags += ", nointegritychecks=yes";
+        if (cfg.legacyBootMenu)    flags += ", bootmenupolicy=Legacy";
+        if (cfg.disableHypervisor) flags += ", hypervisor=Off";
+        if (cfg.kernelDebug)       flags += ", debug=yes";
+        if (cfg.verboseSos)        flags += ", sos=yes";
+        if (cfg.bootLog)           flags += ", bootlog=yes";
         log("[OK] Native C++ BCD populated (" + std::string(cfg.isUefi ? "UEFI" : "BIOS") +
-            ", loader=" + cfg.winloadPath + ", winpe=" + (cfg.winpeMode ? "yes" : "no") +
-            ", detecthal=" + (cfg.detectHal ? "yes" : "no") + ")");
+            ", loader=" + cfg.winloadPath + ", " + flags + ")");
     }
     return ok;
 }
@@ -1802,6 +1825,16 @@ struct NativeBcdBootOptions {
     std::string  locale       = "en-US";
     bool         winpeMode    = true;
     int          archCode     = 9; // 9=x64, 0=x86, 12=ARM64
+    // Optional kernel & boot flags (Test Mode, Integrity Checks, Legacy F8, Hypervisor, etc.)
+    bool         testSigning       = false;
+    bool         noIntegrityChecks = false;
+    bool         legacyBootMenu    = false;
+    bool         detectHal         = true;
+    bool         disableHypervisor = false;
+    bool         kernelDebug       = false;
+    bool         verboseSos        = false;
+    bool         bootLog           = false;
+    uint64_t     timeoutSec        = 0;
 };
 
 static inline void EnsureDirRecursiveW(const std::wstring& dir) {
@@ -1915,14 +1948,23 @@ static inline bool RunNativeBcdBootWin32(const NativeBcdBootOptions& opt, LogCal
             else DeleteFileW(bcdOut.c_str());
 
             FlatBootBcdConfig cfg;
-            cfg.bcdFilePath = toUtf8(bcdOut);
-            cfg.espLocator  = espLoc;
-            cfg.osLocator   = osLoc;
-            cfg.isUefi      = true;
-            cfg.winloadPath = toUtf8(winloadEfiPath);
-            cfg.description = opt.description;
-            cfg.locale      = opt.locale;
-            cfg.winpeMode   = opt.winpeMode;
+            cfg.bcdFilePath       = toUtf8(bcdOut);
+            cfg.espLocator        = espLoc;
+            cfg.osLocator         = osLoc;
+            cfg.isUefi            = true;
+            cfg.winloadPath       = toUtf8(winloadEfiPath);
+            cfg.description       = opt.description;
+            cfg.locale            = opt.locale;
+            cfg.winpeMode         = opt.winpeMode;
+            cfg.testSigning       = opt.testSigning;
+            cfg.noIntegrityChecks = opt.noIntegrityChecks;
+            cfg.legacyBootMenu    = opt.legacyBootMenu;
+            cfg.detectHal         = opt.detectHal;
+            cfg.disableHypervisor = opt.disableHypervisor;
+            cfg.kernelDebug       = opt.kernelDebug;
+            cfg.verboseSos        = opt.verboseSos;
+            cfg.bootLog           = opt.bootLog;
+            cfg.timeoutSec        = opt.timeoutSec;
             if (PopulateFlatBootBcdStore(cfg, onLog)) {
                 log("[OK] Native C++ bcdboot deployed UEFI boot files & BCD -> " + toUtf8(esp) + "\\EFI\\Microsoft\\Boot\\BCD");
                 anyOk = true;
@@ -1963,14 +2005,23 @@ static inline bool RunNativeBcdBootWin32(const NativeBcdBootOptions& opt, LogCal
             else DeleteFileW(bcdOut.c_str());
 
             FlatBootBcdConfig cfg;
-            cfg.bcdFilePath = toUtf8(bcdOut);
-            cfg.espLocator  = espLoc;
-            cfg.osLocator   = osLoc;
-            cfg.isUefi      = false;
-            cfg.winloadPath = toUtf8(winloadBiosPath);
-            cfg.description = opt.description;
-            cfg.locale      = opt.locale;
-            cfg.winpeMode   = opt.winpeMode;
+            cfg.bcdFilePath       = toUtf8(bcdOut);
+            cfg.espLocator        = espLoc;
+            cfg.osLocator         = osLoc;
+            cfg.isUefi            = false;
+            cfg.winloadPath       = toUtf8(winloadBiosPath);
+            cfg.description       = opt.description;
+            cfg.locale            = opt.locale;
+            cfg.winpeMode         = opt.winpeMode;
+            cfg.testSigning       = opt.testSigning;
+            cfg.noIntegrityChecks = opt.noIntegrityChecks;
+            cfg.legacyBootMenu    = opt.legacyBootMenu;
+            cfg.detectHal         = opt.detectHal;
+            cfg.disableHypervisor = opt.disableHypervisor;
+            cfg.kernelDebug       = opt.kernelDebug;
+            cfg.verboseSos        = opt.verboseSos;
+            cfg.bootLog           = opt.bootLog;
+            cfg.timeoutSec        = opt.timeoutSec;
             if (PopulateFlatBootBcdStore(cfg, onLog)) {
                 std::string bsLog;
                 ApplyBootsectNt60(toUtf8(esp), !espLoc.isGpt, bsLog);

@@ -127,31 +127,31 @@ static inline std::string Utf16LeToUtf8(const uint8_t* data, size_t bytes) {
     return out;
 }
 
-static inline WimInfo ParseWimFile(const char* path) {
+static inline WimInfo ParseWimFromStream(FILE* f, uint64_t baseOffset, uint64_t fileSize) {
     WimInfo info;
-    FILE* f = fopen(path, "rb");
     if (!f) {
         info.error = "Cannot open file";
         return info;
     }
+    info.fileSize = fileSize;
 #ifdef _WIN32
-    _fseeki64(f, 0, SEEK_END);
-    info.fileSize = (uint64_t)_ftelli64(f);
-    _fseeki64(f, 0, SEEK_SET);
+    if (_fseeki64(f, (int64_t)baseOffset, SEEK_SET) != 0) {
+        info.error = "Seek failed";
+        return info;
+    }
 #else
-    fseeko(f, 0, SEEK_END);
-    info.fileSize = (uint64_t)ftello(f);
-    fseeko(f, 0, SEEK_SET);
+    if (fseeko(f, (off_t)baseOffset, SEEK_SET) != 0) {
+        info.error = "Seek failed";
+        return info;
+    }
 #endif
 
     WimHeader hdr = {};
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
-        fclose(f);
         info.error = "File too small for WIM header";
         return info;
     }
     if (memcmp(hdr.imageTag, "MSWIM\0\0\0", 8) != 0 && memcmp(hdr.imageTag, "WLPWM\0\0\0", 8) != 0) {
-        fclose(f);
         info.error = "Invalid WIM/ESD signature (expected MSWIM)";
         return info;
     }
@@ -173,9 +173,9 @@ static inline WimInfo ParseWimFile(const char* path) {
     uint64_t xmlSz = hdr.rhXmlData.size();
     if (hdr.rhXmlData.offset > 0 && xmlSz > 4 && xmlSz < 16 * 1024 * 1024) {
 #ifdef _WIN32
-        _fseeki64(f, hdr.rhXmlData.offset, SEEK_SET);
+        _fseeki64(f, (int64_t)(baseOffset + (uint64_t)hdr.rhXmlData.offset), SEEK_SET);
 #else
-        fseeko(f, (off_t)hdr.rhXmlData.offset, SEEK_SET);
+        fseeko(f, (off_t)(baseOffset + (uint64_t)hdr.rhXmlData.offset), SEEK_SET);
 #endif
         std::vector<uint8_t> xmlBuf((size_t)xmlSz);
         if (fread(xmlBuf.data(), 1, (size_t)xmlSz, f) == (size_t)xmlSz) {
@@ -225,6 +225,24 @@ static inline WimInfo ParseWimFile(const char* path) {
         }
     }
 
+    return info;
+}
+
+static inline WimInfo ParseWimFile(const char* path) {
+    WimInfo info;
+    FILE* f = fopen(path, "rb");
+    if (!f) {
+        info.error = "Cannot open file";
+        return info;
+    }
+#ifdef _WIN32
+    _fseeki64(f, 0, SEEK_END);
+    uint64_t fsz = (uint64_t)_ftelli64(f);
+#else
+    fseeko(f, 0, SEEK_END);
+    uint64_t fsz = (uint64_t)ftello(f);
+#endif
+    info = ParseWimFromStream(f, 0, fsz);
     fclose(f);
     return info;
 }

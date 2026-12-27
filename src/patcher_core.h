@@ -8,8 +8,8 @@
 #include <functional>
 #include "wim_parser.h"
 
-#define WPP_VERSION_STR  "2.2.1"
-#define WPP_VERSION_WSTR L"2.2.1"
+#define WPP_VERSION_STR  "2.3.0"
+#define WPP_VERSION_WSTR L"2.3.0"
 #define WPP_APP_TITLE    L"BootDeck"
 
 namespace winpe {
@@ -79,6 +79,15 @@ struct PatchOptions {
     bool enableCompactOs      = false; // Apply NTFS CompactOS LZX (/Compact; auto-skipped on Win7/8/8.1)
     int  vhdSizeMb            = 2048;  // Size in MB for CreateBootVhd / raw GPT .img
     bool serialDebugTag       = false; // Write winpe_serial_log.tag for QEMU COM1 diagnostics
+    // BCD kernel & boot flags
+    bool bcdTestSigning       = true;  // WinPE defaults to testsigning=yes; configurable from Easy Setup
+    bool bcdNoIntegrityChecks = true;  // WinPE defaults to nointegritychecks=yes; configurable from Easy Setup
+    bool bcdLegacyBootMenu    = false;
+    bool bcdDetectHal         = true;
+    bool bcdDisableHypervisor = false;
+    bool bcdKernelDebug       = false;
+    bool bcdVerboseSos        = false;
+    bool bcdBootLog           = false;
 };
 
 struct AuditCheckItem {

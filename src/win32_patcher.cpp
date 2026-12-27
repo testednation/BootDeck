@@ -732,9 +732,17 @@ PatchResult ExecuteInstallAndPatch(
         bopt.isoFallbackRoot = (opts.targetMode != InstallTargetMode::PatchExistingDir) ? FindSourceIsoRootW(srcPathW) : L"";
         bopt.firmwareMode    = prof.supportsUefi ? "ALL" : "BIOS";
         bopt.description     = (prof.distro != WinPeDistro::GenericAdk ? prof.distroLabel : prof.osLabel) + " (Persistent Disk)";
-        bopt.locale          = "en-US";
-        bopt.winpeMode       = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit);
-        bopt.archCode        = prof.archCode;
+        bopt.locale            = "en-US";
+        bopt.winpeMode         = (opts.persistMode == BootPersistenceMode::MiniNTAtomicCommit);
+        bopt.archCode          = prof.archCode;
+        bopt.testSigning       = opts.bcdTestSigning;
+        bopt.noIntegrityChecks = opts.bcdNoIntegrityChecks;
+        bopt.legacyBootMenu    = opts.bcdLegacyBootMenu;
+        bopt.detectHal         = opts.bcdDetectHal;
+        bopt.disableHypervisor = opts.bcdDisableHypervisor;
+        bopt.kernelDebug       = opts.bcdKernelDebug;
+        bopt.verboseSos        = opts.bcdVerboseSos;
+        bopt.bootLog           = opts.bcdBootLog;
 
         if (!bootutil::RunNativeBcdBootWin32(bopt, onLog)) {
             log("[WARN] Native C++ bcdboot reported missing boot files on target/ISO/host");
