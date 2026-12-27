@@ -97,9 +97,29 @@ static inline std::string FormatGuidLe(const uint8_t in[16], bool withBraces = f
 }
 
 static inline void GenerateRandomGuidLe(uint8_t out[16]) {
+#ifndef _WIN32
+    FILE* ur = fopen("/dev/urandom", "rb");
+    if (ur) {
+        bool ok = (fread(out, 1, 16, ur) == 16);
+        fclose(ur);
+        if (ok) {
+            out[7] = (uint8_t)((out[7] & 0x0F) | 0x40);
+            out[8] = (uint8_t)((out[8] & 0x3F) | 0x80);
+            return;
+        }
+    }
+#endif
     static uint64_t s_state = 0;
     if (s_state == 0) {
-        s_state = (uint64_t)time(nullptr) ^ 0x9E3779B97F4A7C15ULL;
+        uint64_t seed = (uint64_t)time(nullptr) ^ 0x9E3779B97F4A7C15ULL ^ (uintptr_t)&seed;
+#ifdef _WIN32
+        LARGE_INTEGER qpc = {};
+        QueryPerformanceCounter(&qpc);
+        seed ^= (uint64_t)qpc.QuadPart * 0xBF58476D1CE4E5B9ULL;
+        seed ^= ((uint64_t)GetCurrentProcessId() << 32) | (uint64_t)GetCurrentThreadId();
+        seed ^= (uint64_t)GetTickCount64() * 0x94D049BB133111EBULL;
+#endif
+        s_state = seed ? seed : 0x517CC1B727220A95ULL;
     }
     auto next64 = [&]() -> uint64_t {
         s_state += 0x9E3779B97F4A7C15ULL;
@@ -363,7 +383,14 @@ static inline bool WriteMbrToFile(
 
     uint8_t mbr[512] = {};
     memcpy(mbr, kNt6MbrBootCode, sizeof(kNt6MbrBootCode));
-    WriteLe32(mbr + 440, mbrSignature ? mbrSignature : 0x57504531u); // '1EPW'
+    uint32_t sig = mbrSignature;
+    if (sig == 0) {
+        uint8_t rnd[16] = {};
+        GenerateRandomGuidLe(rnd);
+        sig = ReadLe32(rnd);
+        if (sig == 0) sig = 0x57504531u;
+    }
+    WriteLe32(mbr + 440, sig);
 
     auto lbaToChs = [](uint32_t lba, uint8_t chs[3]) {
         if (lba >= 16450560u) {
@@ -519,11 +546,13 @@ static inline DiskLayoutInfo ReadDiskLayoutFromFile(const std::string& diskPath)
 static inline bool ApplyBootsectNt60(const std::string& target, bool updateMbr, std::string& outLog) {
 #ifdef _WIN32
     // Live Windows drive letter ("E:" or "E:\") or raw device ("\\.\PhysicalDriveN")
-    bool isWinDev = (target.size() >= 2 && target[1] == ':') ||
+    bool isDriveOnly = (target.size() == 2 && target[1] == ':') ||
+                       (target.size() == 3 && target[1] == ':' && (target[2] == '\\' || target[2] == '/'));
+    bool isWinDev = isDriveOnly ||
                     (target.size() >= 4 && target[0] == '\\' && target[1] == '\\');
     if (isWinDev) {
         std::string devPath = target;
-        if (devPath.size() >= 2 && devPath[1] == ':') {
+        if (isDriveOnly) {
             devPath = "\\\\.\\" + devPath.substr(0, 2);
         }
         std::wstring wDev(devPath.begin(), devPath.end());

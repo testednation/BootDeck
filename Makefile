@@ -1,5 +1,5 @@
 # BootDeck (WinPE 7-11 Persistent Installer + WinNTSetup + EasyBCD/BOOTICE BCD Studio + Native C++ Boot/Disk Utils)
-VERSION := 2.2.0
+VERSION := 2.2.1
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres

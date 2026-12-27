@@ -360,7 +360,7 @@ DetectedWinPeProfile InspectWinPeTargetOrSource(const std::string& pathUtf8, int
     return prof;
 }
 
-std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUtf8, bool checkBcd) {
+std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUtf8, bool checkBcd, const std::string& espRootUtf8) {
     std::vector<AuditCheckItem> items;
     std::wstring root = NormalizeRootW(Utf8ToWide(targetRootUtf8));
 
@@ -435,10 +435,14 @@ std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRootUt
     }
 
     if (checkBcd) {
-        bool hasBcd = FileExistsW(JoinPathW(root, L"EFI\\Microsoft\\Boot\\BCD")) ||
+        std::wstring bcdRoot = root;
+        if (!espRootUtf8.empty()) bcdRoot = NormalizeRootW(Utf8ToWide(espRootUtf8));
+        bool hasBcd = FileExistsW(JoinPathW(bcdRoot, L"EFI\\Microsoft\\Boot\\BCD")) ||
+                      FileExistsW(JoinPathW(bcdRoot, L"Boot\\BCD")) ||
+                      FileExistsW(JoinPathW(root, L"EFI\\Microsoft\\Boot\\BCD")) ||
                       FileExistsW(JoinPathW(root, L"Boot\\BCD"));
         add("Flat-Boot BCD Store", hasBcd,
-            hasBcd ? "Found UEFI/BIOS BCD store on target" : "BCD may reside on separate ESP partition");
+            hasBcd ? ("Found UEFI/BIOS BCD store on " + WideToUtf8(bcdRoot)) : "BCD may reside on separate ESP partition");
     }
     return items;
 }
@@ -459,7 +463,7 @@ PatchResult ExecuteInstallAndPatch(
     std::wstring targetRoot = NormalizeRootW(Utf8ToWide(opts.targetPath));
     std::wstring srcPathW = Utf8ToWide(opts.sourcePath);
 
-    log("=== WinPE Disk Patcher v" WPP_VERSION_STR " (WinPE 7-11 / HBCD / Strelec / Xemom1) ===");
+    log("=== BootDeck v" WPP_VERSION_STR " (WinPE 7-11 / HBCD / Strelec / Xemom1) ===");
     prog(5, "Validating source & detecting WinPE 7-11 / distro profile...");
 
     DetectedWinPeProfile prof;
@@ -739,7 +743,8 @@ PatchResult ExecuteInstallAndPatch(
 
     // Step 6: Verification Audit
     prog(94, "Running post-patch verification audit...");
-    res.audit = AuditInstalledTarget(WideToUtf8(targetRoot), opts.configureFlatBcd);
+    std::string auditEsp = !vhdEspDrive.empty() ? WideToUtf8(vhdEspDrive) : opts.espDrive;
+    res.audit = AuditInstalledTarget(WideToUtf8(targetRoot), opts.configureFlatBcd, auditEsp);
     int passed = 0;
     for (const auto& it : res.audit) {
         log(std::string(it.passed ? "  [PASS] " : "  [FAIL] ") + it.name + " - " + it.detail);

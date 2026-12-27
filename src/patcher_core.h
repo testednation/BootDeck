@@ -8,8 +8,8 @@
 #include <functional>
 #include "wim_parser.h"
 
-#define WPP_VERSION_STR  "2.2.0"
-#define WPP_VERSION_WSTR L"2.2.0"
+#define WPP_VERSION_STR  "2.2.1"
+#define WPP_VERSION_WSTR L"2.2.1"
 #define WPP_APP_TITLE    L"BootDeck"
 
 namespace winpe {
@@ -271,6 +271,6 @@ PatchResult ExecuteInstallAndPatch(
     ProgressCallback onProgress);
 
 // Run post-patch verification audit on an installed target directory/partition
-std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRoot, bool checkBcd = true);
+std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRoot, bool checkBcd = true, const std::string& espRoot = "");
 
 } // namespace winpe

@@ -12,6 +12,8 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <stdio.h>
+#include <io.h>
+#include <fcntl.h>
 #include <string.h>
 #include <string>
 #include <vector>
@@ -2130,36 +2132,173 @@ static int RunSelfTest() {
     return 0;
 }
 
+static void AttachCliStdio() {
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD ftype = (hOut && hOut != INVALID_HANDLE_VALUE) ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+    if (ftype == FILE_TYPE_DISK || ftype == FILE_TYPE_PIPE) {
+        int fd = _open_osfhandle((intptr_t)hOut, _O_TEXT);
+        if (fd != -1) {
+            _dup2(fd, _fileno(stdout));
+            setvbuf(stdout, NULL, _IONBF, 0);
+        }
+        HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD etype = (hErr && hErr != INVALID_HANDLE_VALUE) ? GetFileType(hErr) : FILE_TYPE_UNKNOWN;
+        if (etype == FILE_TYPE_DISK || etype == FILE_TYPE_PIPE) {
+            int efd = _open_osfhandle((intptr_t)hErr, _O_TEXT);
+            if (efd != -1) {
+                _dup2(efd, _fileno(stderr));
+                setvbuf(stderr, NULL, _IONBF, 0);
+            }
+        }
+        return;
+    }
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        freopen("CONOUT$", "w", stdout);
+        freopen("CONOUT$", "w", stderr);
+    }
+}
+
+static bool RunLiveGuiSmokeTests(HWND hwnd, const std::wstring& reportPath) {
+    auto pump = []() {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    };
+    auto click = [&](int id) {
+        SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(hwnd, id));
+        pump();
+    };
+    std::string rpt = "=== BootDeck v" WPP_VERSION_STR " Live Win32 GUI Functional Smoke Test ===\r\n";
+    int pass = 0, fail = 0;
+    auto assertLog = [&](const char* name, const char* needle) {
+        std::string txt = GetCtrlTextUtf8(hwnd, IDC_LOG_EDIT);
+        bool ok = (txt.find(needle) != std::string::npos);
+        if (ok) { ++pass; rpt += std::string("  [PASS] ") + name + "\r\n"; }
+        else    { ++fail; rpt += std::string("  [FAIL] ") + name + " (missing '" + needle + "', got: " + txt.substr(0, 140) + ")\r\n"; }
+    };
+
+    // Tab 0: WinPE Persistent
+    SwitchToTab(hwnd, 0); pump();
+    click(IDC_BTN_WHY255);
+    assertLog("Tab 1 (WinPE): Why 255 MB? Info button", "HBCD_PE");
+
+    // Tab 1: WinNTSetup OS + Boot-Only
+    SwitchToTab(hwnd, 1); pump();
+    click(IDC_WN_BTN_PREVIEW_XML);
+    assertLog("Tab 2 (WinNTSetup): Preview Unattend.xml button", "WIN-BOOTDECK");
+    SendDlgItemMessageW(hwnd, IDC_WN_CHK_BOOTONLY, BM_SETCHECK, BST_CHECKED, 0);
+    click(IDC_WN_CHK_BOOTONLY);
+    click(IDC_WN_BTN_CHECK_READY);
+    assertLog("Tab 2 (WinNTSetup): Boot-Only Readiness Check (Source=GREEN)", "Boot-Only mode");
+    SendDlgItemMessageW(hwnd, IDC_WN_CHK_BOOTONLY, BM_SETCHECK, BST_UNCHECKED, 0);
+
+    // Tab 2: EasyBCD & BOOTICE BCD Studio
+    SwitchToTab(hwnd, 2); pump();
+    wchar_t tmpW[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmpW);
+    std::wstring testBcdW = std::wstring(tmpW) + L"bootdeck_gui_smoke_BCD";
+    DeleteFileW(testBcdW.c_str());
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_STORE, testBcdW.c_str());
+    click(IDC_BCD_BTN_CREATESTORE);
+    assertLog("Tab 3 (BCD Studio): New BCD (regf hive synthesis)", "[OK] Created new BCD store");
+
+    // Add Windows entry
+    SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_SETCURSEL, 0, 0);
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"C:");
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"BootDeck Win11 OS");
+    click(IDC_BCD_BTN_ADDENTRY);
+    assertLog("Tab 3 (BCD Studio): + Add Windows OS Entry", "[OK] Added boot entry");
+
+    // Add Native VHDX entry
+    SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_SETCURSEL, 2, 0);
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"C:\\Windows11_ToGo.vhdx");
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"BootDeck VHDX");
+    click(IDC_BCD_BTN_ADDENTRY);
+    assertLog("Tab 3 (BCD Studio): + Add VHDX Native Boot Entry", "[OK] Added boot entry");
+
+    // Add WIM RAMDisk entry
+    SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ADDTYPE, CB_SETCURSEL, 3, 0);
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTGT, L"C:\\sources\\boot.wim");
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_ADDTITLE, L"BootDeck WIM RAMDisk");
+    click(IDC_BCD_BTN_ADDENTRY);
+    assertLog("Tab 3 (BCD Studio): + Add WIM RAMDisk Entry", "[OK] Added boot entry");
+
+    // Load Menu, Move Up (from index 1 -> 0), Move Down (0 -> 1), Clone, Apply Quick Flags, Timeout, Enum All, UEFI NVRAM
+    click(IDC_BCD_BTN_LOAD_MENU);
+    assertLog("Tab 3 (BCD Studio): Load Menu lists 3 entries", "Entries: 3");
+    SendDlgItemMessageW(hwnd, IDC_BCD_COMBO_ENTRIES, CB_SETCURSEL, 1, 0);
+    click(IDC_BCD_BTN_MOVEUP);
+    assertLog("Tab 3 (BCD Studio): Move Up button (idx 1 -> 0)", "Moved entry");
+    click(IDC_BCD_BTN_MOVEDOWN);
+    assertLog("Tab 3 (BCD Studio): Move Down button (idx 0 -> 1)", "Moved entry");
+    click(IDC_BCD_BTN_CLONE);
+    assertLog("Tab 3 (BCD Studio): Clone Entry button", "[OK] Cloned");
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_LEGACYMENU, BM_SETCHECK, BST_CHECKED, 0);
+    SendDlgItemMessageW(hwnd, IDC_BCD_CHK_NOINTEG,    BM_SETCHECK, BST_CHECKED, 0);
+    click(IDC_BCD_BTN_APPLYFLAGS);
+    assertLog("Tab 3 (BCD Studio): Apply Quick Flags (Legacy F8 + NoIntegrity)", "[OK] Applied EasyBCD/BOOTICE quick flags");
+    SetDlgItemTextW(hwnd, IDC_BCD_EDIT_TIMEOUT, L"15");
+    click(IDC_BCD_BTN_SETTIMEOUT);
+    assertLog("Tab 3 (BCD Studio): Save Timeout (15s)", "timeout = 15");
+    click(IDC_BCD_BTN_ENUM);
+    assertLog("Tab 3 (BCD Studio): Enum All decodes VHDX + RAMDisk + Legacy (F8)", "vhd=[host]\\Windows11_ToGo.vhdx");
+    assertLog("Tab 3 (BCD Studio): Enum All decodes WIM RAMDisk", "ramdisk=[host]\\sources\\boot.wim");
+    click(IDC_BCD_BTN_UEFI_NVRAM);
+    assertLog("Tab 3 (BCD Studio): UEFI NVRAM Live Inspector", "UEFI NVRAM");
+    DeleteFileW(testBcdW.c_str());
+
+    // Tab 3: DiskPart & VHD
+    SwitchToTab(hwnd, 3); pump();
+    click(IDC_DP_BTN_LIST_DISK);
+    assertLog("Tab 4 (DiskPart): List Physical Disks (live Win32 IOCTL)", "Disk 0");
+    click(IDC_DP_BTN_LIST_VOL);
+    assertLog("Tab 4 (DiskPart): List Volumes (live Win32)", "NTFS");
+    click(IDC_DP_BTN_PRESET_LIST);
+    click(IDC_DP_BTN_RUN_SCRIPT);
+    assertLog("Tab 4 (DiskPart): Run DiskPart Script", "Disk 0");
+
+    // Tab 4: BootSect & Tools
+    SwitchToTab(hwnd, 4); pump();
+    SetDlgItemTextW(hwnd, IDC_TL_COMBO_BSTARGET, L"C:");
+    SendDlgItemMessageW(hwnd, IDC_TL_CHK_BSMBR, BM_SETCHECK, BST_UNCHECKED, 0);
+    // Verify Tab 5 renders & controls exist cleanly
+    bool tab5Ok = (GetDlgItem(hwnd, IDC_TL_BTN_BSRUN) != NULL &&
+                   GetDlgItem(hwnd, IDC_TL_BTN_FATRUN) != NULL &&
+                   GetDlgItem(hwnd, IDC_TL_BTN_WIMAPPLY) != NULL);
+    if (tab5Ok) { ++pass; rpt += "  [PASS] Tab 5 (BootSect/FAT32/WIM): All tool controls live\r\n"; }
+    else        { ++fail; rpt += "  [FAIL] Tab 5 controls missing\r\n"; }
+
+    rpt += "\r\nGUI Smoke Summary: " + std::to_string(pass) + " PASS / " + std::to_string(fail) + " FAIL\r\n";
+    FILE* f = _wfopen(reportPath.c_str(), L"wb");
+    if (f) { fwrite(rpt.data(), 1, rpt.size(), f); fclose(f); }
+    return fail == 0;
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
-    std::wstring shotPath, shotAllDir;
+    std::wstring shotPath, shotAllDir, guiSmokePath;
     int shotTab = 0;
     for (int i = 1; i < argc; i++) {
         if (_wcsicmp(argv[i], L"--version") == 0) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             printf("BootDeck %s\n", WPP_VERSION_STR);
             if (argv) LocalFree(argv);
             return 0;
         } else if (_wcsicmp(argv[i], L"--self-test") == 0) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             int rc = RunSelfTest();
             if (argv) LocalFree(argv);
             return rc;
         } else if (_wcsicmp(argv[i], L"--bcdedit") == 0) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             std::vector<std::string> sub;
             for (int j = i + 1; j < argc; ++j) sub.push_back(WToUtf8(argv[j]));
             int rc = winpe::bootutil::RunNativeBcdEdit(sub, [](const std::string& l) { printf("%s\n", l.c_str()); });
             if (argv) LocalFree(argv);
             return rc;
         } else if (_wcsicmp(argv[i], L"--bcdboot") == 0 && i + 1 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             winpe::bootutil::NativeBcdBootOptions bopt;
             bopt.winDir = argv[i + 1];
             for (int j = i + 2; j < argc; ++j) {
@@ -2173,9 +2312,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             bool ok = winpe::bootutil::RunNativeBcdBootWin32(bopt, [](const std::string& l) { printf("%s\n", l.c_str()); });
             if (argv) LocalFree(argv);
             return ok ? 0 : 1;
+        } else if (_wcsicmp(argv[i], L"--boot-only") == 0 && i + 2 < argc) {
+            AttachCliStdio();
+            winpe::winnt::WinNtSetupOptions wo;
+            wo.bootOnly     = true;
+            wo.installDrive = WToUtf8(argv[i + 1]);
+            wo.bootDrive    = WToUtf8(argv[i + 2]);
+            if (i + 3 < argc) wo.firmwareMode = WToUtf8(argv[i + 3]);
+            auto res = winpe::winnt::ExecuteWinNtSetupWin32(
+                wo, [](const std::string& l) { printf("%s\n", l.c_str()); }, nullptr);
+            printf("%s\n", res.summary.c_str());
+            if (argv) LocalFree(argv);
+            return res.success ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--diskpart") == 0) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             std::vector<std::string> lines;
             for (int j = i + 1; j < argc; ++j) {
                 if ((_wcsicmp(argv[j], L"/s") == 0 || _wcsicmp(argv[j], L"-s") == 0) && j + 1 < argc) {
@@ -2195,8 +2345,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (argv) LocalFree(argv);
             return rc;
         } else if (_wcsicmp(argv[i], L"--bootsect") == 0 && i + 1 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             std::string target; bool mbr = false;
             for (int j = i + 1; j < argc; ++j) {
                 std::string lo = winpe::ToLowerAscii(WToUtf8(argv[j]));
@@ -2210,8 +2359,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (argv) LocalFree(argv);
             return ok ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--mkfat32") == 0 && i + 2 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             std::string outImg = WToUtf8(argv[i + 1]);
             uint64_t mb = (uint64_t)std::max(34, _wtoi(argv[i + 2]));
             std::string lab = (i + 3 < argc) ? WToUtf8(argv[i + 3]) : "ESP";
@@ -2221,16 +2369,41 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (argv) LocalFree(argv);
             return ok ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--apply-wim") == 0 && i + 3 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
+            int lastReported = -25;
             bool ok = winpe::bootutil::ApplyWimNativeWin32(
                 argv[i + 1], _wtoi(argv[i + 2]), argv[i + 3],
-                [](const std::string& l) { printf("%s\n", l.c_str()); }, nullptr);
+                [](const std::string& l) { printf("%s\n", l.c_str()); },
+                [&](int pct, const std::string& msg) {
+                    if (pct >= lastReported + 25 || pct == 100) {
+                        lastReported = pct;
+                        printf("[%3d%%] %s\n", pct, msg.c_str());
+                    }
+                }, 0, 100);
             if (argv) LocalFree(argv);
             return ok ? 0 : 1;
+        } else if (_wcsicmp(argv[i], L"--deploy-wim") == 0 && i + 2 < argc) {
+            AttachCliStdio();
+            winpe::PatchOptions o;
+            o.targetMode = winpe::InstallTargetMode::ApplyToPartition;
+            o.sourcePath = WToUtf8(argv[i + 1]);
+            o.targetPath = WToUtf8(argv[i + 2]);
+            if (i + 3 < argc && argv[i + 3][0] != L'-') o.espDrive = WToUtf8(argv[i + 3]);
+            int lastReported = -20;
+            auto res = winpe::ExecuteInstallAndPatch(
+                o,
+                [](const std::string& l) { printf("%s\n", l.c_str()); },
+                [&](int pct, const std::string& msg) {
+                    if (pct >= lastReported + 20 || pct == 100) {
+                        lastReported = pct;
+                        printf("[%3d%%] %s\n", pct, msg.c_str());
+                    }
+                });
+            printf("SUMMARY: %s\n", res.summary.c_str());
+            if (argv) LocalFree(argv);
+            return res.success ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--inspect") == 0 && i + 1 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             std::string p = WToUtf8(argv[++i]);
             auto info = winpe::ParseWimFile(p.c_str());
             auto prof = winpe::InspectWinPeTargetOrSource(p, 1);
@@ -2238,8 +2411,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (argv) LocalFree(argv);
             return info.valid ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--patch") == 0 && i + 1 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             winpe::PatchOptions o;
             o.targetMode = winpe::InstallTargetMode::PatchExistingDir;
             o.targetPath = WToUtf8(argv[++i]);
@@ -2247,8 +2419,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (argv) LocalFree(argv);
             return res.success ? 0 : 1;
         } else if (_wcsicmp(argv[i], L"--audit") == 0 && i + 1 < argc) {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-            freopen("CONOUT$", "w", stdout);
+            AttachCliStdio();
             auto items = winpe::AuditInstalledTarget(WToUtf8(argv[++i]), true);
             int fail = 0;
             for (const auto& it : items) {
@@ -2262,6 +2433,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
             if (i + 1 < argc && argv[i + 1][0] >= L'0' && argv[i + 1][0] <= L'4') shotTab = _wtoi(argv[++i]);
         } else if (_wcsicmp(argv[i], L"--shot-all") == 0 && i + 1 < argc) {
             shotAllDir = argv[++i];
+        } else if (_wcsicmp(argv[i], L"--gui-smoke") == 0 && i + 1 < argc) {
+            guiSmokePath = argv[++i];
         }
     }
     if (argv) LocalFree(argv);
@@ -2302,6 +2475,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
+
+    if (!guiSmokePath.empty()) {
+        bool ok = RunLiveGuiSmokeTests(hwnd, guiSmokePath);
+        DestroyWindow(hwnd);
+        Gdiplus::GdiplusShutdown(g_app.gdipToken);
+        CoUninitialize();
+        return ok ? 0 : 1;
+    }
 
     // Populate clean realistic demo state when taking automated showcase screenshots
     auto populateDemo = [&]() {

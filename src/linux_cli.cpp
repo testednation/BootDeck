@@ -240,7 +240,7 @@ static int PatchWin7To11BootStorageHive(const std::string& sysHive) {
     return count;
 }
 
-std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRoot, bool /*checkBcd*/) {
+std::vector<AuditCheckItem> AuditInstalledTarget(const std::string& targetRoot, bool /*checkBcd*/, const std::string& /*espRoot*/) {
     std::vector<AuditCheckItem> items;
     auto add = [&](const char* name, bool ok, const std::string& detail) {
         items.push_back({ name, ok, detail });
@@ -311,7 +311,7 @@ PatchResult ExecuteInstallAndPatch(
     auto log = [&](const std::string& m) { if (onLog) onLog(m); };
     auto prog = [&](int p, const std::string& s) { if (onProgress) onProgress(p, s); };
 
-    log("=== WinPE Disk Patcher Linux CLI v" WPP_VERSION_STR " (WinPE 7-11 / HBCD / Strelec / Xemom1) ===");
+    log("=== BootDeck Linux CLI v" WPP_VERSION_STR " (WinPE 7-11 / HBCD / Strelec / Xemom1) ===");
 
     if (opts.targetMode == InstallTargetMode::PatchExistingDir) {
         std::string root = opts.targetPath;

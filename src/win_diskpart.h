@@ -461,7 +461,10 @@ static inline CreatedVhdResult CreateAndMountBootVhdNativeWin32(
         // Legacy BIOS MBR layout (e.g. Win7 x86 PE)
         CREATE_DISK cd = {};
         cd.PartitionStyle = PARTITION_STYLE_MBR;
-        cd.Mbr.Signature  = 0x57504531u;
+        uint8_t sigRnd[16] = {};
+        GenerateRandomGuidLe(sigRnd);
+        uint32_t mbrSig = ReadLe32(sigRnd);
+        cd.Mbr.Signature  = mbrSig ? mbrSig : 0x57504531u;
         if (!DeviceIoControl(hDisk, IOCTL_DISK_CREATE_DISK, &cd, sizeof(cd), NULL, 0, &ret, NULL)) {
             CloseHandle(hDisk);
             out.error = "IOCTL_DISK_CREATE_DISK(MBR) failed";
@@ -518,19 +521,55 @@ static inline CreatedVhdResult CreateAndMountBootVhdNativeWin32(
 }
 
 // ============================================================================
-// Native Win32 WIM Apply via stock `wimgapi.dll` (zero `dism.exe` spawn!)
+// Native Win32 WIM/ESD Apply via stock `wimgapi.dll` (zero `dism.exe` spawn!)
 // Streams real-time 0..100% progress callbacks directly to the GUI!
+// Official wimgapi.h constants (WM_APP = 0x8000):
+//   WIM_FLAG_NO_APPLY      = 0x00000008  (DO NOT PASS — dry-run, extracts 0 files!)
+//   WIM_FLAG_SHARE_WRITE   = 0x00000040
+//   WIM_FLAG_FILEINFO      = 0x00000080
+//   WIM_FLAG_APPLY_COMPACT = 0x00004000
+//   WIM_FLAG_ALLOW_LZMS    = 0x20000000  (Win10+ solid .esd support)
+//   WIM_MSG                = WM_APP + 0x1476 = 0x9476
+//   WIM_MSG_TEXT           = 0x9477
+//   WIM_MSG_PROGRESS       = 0x9478
+//   WIM_MSG_PROCESS        = 0x9479
+//   WIM_MSG_ERROR          = 0x947F
 // ============================================================================
+static inline void EnableWimApplyPrivilegesWin32() {
+    HANDLE hTok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hTok))
+        return;
+    const wchar_t* privs[] = {
+        SE_BACKUP_NAME,
+        SE_RESTORE_NAME,
+        SE_SECURITY_NAME,
+        SE_TAKE_OWNERSHIP_NAME
+    };
+    for (const wchar_t* name : privs) {
+        TOKEN_PRIVILEGES tp = {};
+        if (LookupPrivilegeValueW(NULL, name, &tp.Privileges[0].Luid)) {
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(hTok, FALSE, &tp, sizeof(tp), NULL, NULL);
+        }
+    }
+    CloseHandle(hTok);
+}
+
 struct WimApplyCtx {
     ProgressCallback* progCb = nullptr;
+    LogCallback*      logCb = nullptr;
     int               minPct = 15;
     int               maxPct = 42;
     int               lastPct = -1;
+    uint64_t          entriesProcessed = 0;
+    uint32_t          errorCount = 0;
 };
 
-static DWORD WINAPI WppWimMsgCallback(DWORD msgId, WPARAM wParam, LPARAM /*lParam*/, PVOID userData) {
-    if (msgId == 0x9479 /*WIM_MSG_PROGRESS*/ && userData) {
-        auto* ctx = reinterpret_cast<WimApplyCtx*>(userData);
+static DWORD WINAPI WppWimMsgCallback(DWORD msgId, WPARAM wParam, LPARAM lParam, PVOID userData) {
+    if (!userData) return 0 /*WIM_MSG_SUCCESS*/;
+    auto* ctx = reinterpret_cast<WimApplyCtx*>(userData);
+    if (msgId == 0x9478u /*WIM_MSG_PROGRESS*/) {
         int pct = (int)wParam;
         if (pct >= 0 && pct <= 100 && pct != ctx->lastPct) {
             ctx->lastPct = pct;
@@ -538,6 +577,15 @@ static DWORD WINAPI WppWimMsgCallback(DWORD msgId, WPARAM wParam, LPARAM /*lPara
                 int mapped = ctx->minPct + (pct * (ctx->maxPct - ctx->minPct)) / 100;
                 (*ctx->progCb)(mapped, "Applying WIM image natively (wimgapi.dll): " + std::to_string(pct) + "%");
             }
+        }
+    } else if (msgId == 0x9479u /*WIM_MSG_PROCESS*/) {
+        ctx->entriesProcessed++;
+    } else if (msgId == 0x947Fu /*WIM_MSG_ERROR*/) {
+        ctx->errorCount++;
+        if (ctx->errorCount <= 5 && ctx->logCb && *ctx->logCb) {
+            const wchar_t* path = reinterpret_cast<const wchar_t*>(wParam);
+            (*ctx->logCb)("[WARN] wimgapi apply error " + std::to_string((unsigned long)lParam) +
+                          (path ? (": " + DpWToUtf8(path)) : ""));
         }
     }
     return 0 /*WIM_MSG_SUCCESS*/;
@@ -550,11 +598,15 @@ static inline bool ApplyWimNativeWin32(
     LogCallback onLog,
     ProgressCallback onProgress,
     int progMin = 15,
-    int progMax = 42)
+    int progMax = 42,
+    bool compactOs = false)
 {
     auto log = [&](const std::string& s) { if (onLog) onLog(s); };
     HMODULE hWim = LoadLibraryW(L"wimgapi.dll");
-    if (!hWim) return false;
+    if (!hWim) {
+        log("[WARN] LoadLibrary(wimgapi.dll) failed (error " + std::to_string(GetLastError()) + ")");
+        return false;
+    }
 
     auto pCreate = GetProcTyped<PFN_WIMCreateFile>(hWim, "WIMCreateFile");
     auto pSetTmp = GetProcTyped<PFN_WIMSetTemporaryPath>(hWim, "WIMSetTemporaryPath");
@@ -568,9 +620,35 @@ static inline bool ApplyWimNativeWin32(
         return false;
     }
 
-    HANDLE hFile = pCreate(wimPath.c_str(), 0x80000000u /*WIM_GENERIC_READ*/,
-                           3u /*WIM_OPEN_EXISTING*/, 0x00000040u /*WIM_FLAG_SHARE_WRITE*/, 0, NULL);
+    EnableWimApplyPrivilegesWin32();
+
+    // Normalize apply path: keep "C:\" for drive roots, strip trailing '\' on subdirectories
+    std::wstring applyPath = targetDir;
+    while (applyPath.size() > 3 && (applyPath.back() == L'\\' || applyPath.back() == L'/'))
+        applyPath.pop_back();
+    if (applyPath.size() == 2 && applyPath[1] == L':')
+        applyPath.push_back(L'\\');
+    if (GetFileAttributesW(applyPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(applyPath.c_str(), NULL);
+    }
+
+    // Open WIM/ESD: try LZMS + SHARE_WRITE first (Win10+ .esd), then SHARE_WRITE, then 0 (read-only media / Win7)
+    const DWORD openFlagsTry[] = {
+        0x20000040u /*WIM_FLAG_ALLOW_LZMS | WIM_FLAG_SHARE_WRITE*/,
+        0x20000000u /*WIM_FLAG_ALLOW_LZMS*/,
+        0x00000040u /*WIM_FLAG_SHARE_WRITE*/,
+        0x00000000u
+    };
+    HANDLE hFile = NULL;
+    DWORD lastOpenErr = 0;
+    for (DWORD flags : openFlagsTry) {
+        hFile = pCreate(wimPath.c_str(), 0x80000000u /*WIM_GENERIC_READ*/,
+                        3u /*WIM_OPEN_EXISTING*/, flags, 0, NULL);
+        if (hFile) break;
+        lastOpenErr = GetLastError();
+    }
     if (!hFile) {
+        log("[WARN] WIMCreateFile failed (error " + std::to_string(lastOpenErr) + ") for " + DpWToUtf8(wimPath));
         FreeLibrary(hWim);
         return false;
     }
@@ -582,6 +660,7 @@ static inline bool ApplyWimNativeWin32(
 
     WimApplyCtx ctx;
     ctx.progCb = &onProgress;
+    ctx.logCb  = &onLog;
     ctx.minPct = progMin;
     ctx.maxPct = progMax;
     FARPROC cbProc = nullptr;
@@ -591,9 +670,21 @@ static inline bool ApplyWimNativeWin32(
 
     HANDLE hImg = pLoad(hFile, (DWORD)std::max(1, imageIndex));
     bool ok = false;
-    if (hImg) {
-        log("[INFO] Applying WIM index " + std::to_string(imageIndex) + " natively via wimgapi.dll -> " + DpWToUtf8(targetDir));
-        ok = (pApply(hImg, targetDir.c_str(), 0x00000008u /*WIM_FLAG_FILEINFO*/) != FALSE);
+    if (!hImg) {
+        log("[WARN] WIMLoadImage(index " + std::to_string(imageIndex) + ") failed (error " + std::to_string(GetLastError()) + ")");
+    } else {
+        DWORD applyFlags = compactOs ? 0x00004000u /*WIM_FLAG_APPLY_COMPACT*/ : 0x00000000u;
+        log("[INFO] Applying WIM index " + std::to_string(imageIndex) + " natively via wimgapi.dll -> " + DpWToUtf8(applyPath));
+        ok = (pApply(hImg, applyPath.c_str(), applyFlags) != FALSE);
+        if (!ok) {
+            log("[WARN] WIMApplyImage failed (error " + std::to_string(GetLastError()) + ")");
+        } else {
+            log("[OK] wimgapi.dll applied " + std::to_string(ctx.entriesProcessed) + " entries to " + DpWToUtf8(applyPath));
+            if (ctx.entriesProcessed == 0) {
+                log("[WARN] wimgapi.dll reported 0 applied entries; triggering fallback check");
+                ok = false;
+            }
+        }
         pClose(hImg);
     }
 
@@ -618,6 +709,16 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
     std::vector<GptPartSpec> gptParts;
     std::vector<MbrPartSpec> mbrParts;
     int selectedPartIdx = -1;
+    uint32_t mbrSig = 0;
+    auto ensureMbrSig = [&]() -> uint32_t {
+        if (mbrSig == 0) {
+            uint8_t rnd[16] = {};
+            GenerateRandomGuidLe(rnd);
+            mbrSig = ReadLe32(rnd);
+            if (mbrSig == 0) mbrSig = 0x57504531u;
+        }
+        return mbrSig;
+    };
 
     for (const std::string& rawLine : lines) {
         auto toks = TokenizeDiskpartLine(rawLine);
@@ -708,6 +809,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
             totalSectors = (uint64_t)maxMb * 2048ULL;
             gptParts.clear();
             mbrParts.clear();
+            mbrSig = 0;
             if (!CreateRawDiskFile(file, totalSectors * 512ULL)) {
                 log("[ERR] Failed creating disk image: " + file);
                 return 1;
@@ -723,6 +825,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
                 if (selectedImage.empty() && toks.size() >= 3) selectedImage = toks[2];
                 auto info = ReadDiskLayoutFromFile(selectedImage);
                 totalSectors = info.totalSectors;
+                mbrSig = info.mbrSignature;
                 log("[OK] Selected disk image: " + selectedImage);
                 continue;
             } else if (what == "disk") {
@@ -736,6 +839,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
             gptParts.clear();
             mbrParts.clear();
             selectedPartIdx = -1;
+            mbrSig = 0;
             if (!selectedImage.empty() && totalSectors >= 64) {
                 FILE* f = fopen(selectedImage.c_str(), "r+b");
                 if (f) {
@@ -754,7 +858,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
             styleGpt = (st == "gpt");
             if (!selectedImage.empty() && totalSectors >= 4096) {
                 if (styleGpt) WriteGptToFile(selectedImage, totalSectors, "", gptParts);
-                else          WriteMbrToFile(selectedImage, totalSectors, 0x57504531u, mbrParts);
+                else          WriteMbrToFile(selectedImage, totalSectors, ensureMbrSig(), mbrParts);
                 log(std::string("[OK] Converted ") + selectedImage + " to " + (styleGpt ? "GPT" : "MBR"));
             }
             continue;
@@ -789,7 +893,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
                     mp.sectorCount   = (uint32_t)count;
                     mbrParts.push_back(mp);
                     selectedPartIdx = (int)mbrParts.size() - 1;
-                    WriteMbrToFile(selectedImage, totalSectors, 0x57504531u, mbrParts);
+                    WriteMbrToFile(selectedImage, totalSectors, ensureMbrSig(), mbrParts);
                     log("[OK] Created MBR " + ptype + " partition (LBA " + std::to_string(nextStart) + ", " + std::to_string(count) + " sectors)");
                 }
             }
@@ -799,7 +903,7 @@ static inline int RunNativeDiskpart(const std::vector<std::string>& lines, LogCa
         if (cmd0 == "active") {
             if (!styleGpt && !selectedImage.empty() && selectedPartIdx >= 0 && selectedPartIdx < (int)mbrParts.size()) {
                 mbrParts[selectedPartIdx].bootIndicator = 0x80;
-                WriteMbrToFile(selectedImage, totalSectors, 0x57504531u, mbrParts);
+                WriteMbrToFile(selectedImage, totalSectors, ensureMbrSig(), mbrParts);
                 log("[OK] Marked MBR partition " + std::to_string(selectedPartIdx + 1) + " active");
             }
             continue;
