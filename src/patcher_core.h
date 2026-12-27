@@ -8,9 +8,9 @@
 #include <functional>
 #include "wim_parser.h"
 
-#define WPP_VERSION_STR  "2.1.0"
-#define WPP_VERSION_WSTR L"2.1.0"
-#define WPP_APP_TITLE    L"WinPE & WinNT Disk Studio"
+#define WPP_VERSION_STR  "2.2.0"
+#define WPP_VERSION_WSTR L"2.2.0"
+#define WPP_APP_TITLE    L"BootDeck"
 
 namespace winpe {
 

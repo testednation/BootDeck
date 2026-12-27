@@ -66,7 +66,7 @@ struct WinNtSetupOptions {
     std::string customUnattendPath;       // If non-empty, copies this XML instead of generating
     std::string localUsername         = "Admin";
     std::string localPassword         = "";
-    std::string computerName          = "WIN-STUDIO";
+    std::string computerName          = "WIN-BOOTDECK";
     std::string locale                = "en-US";
 
     // Win11 Hardware & OOBE Bypasses (offline registry)
@@ -114,7 +114,7 @@ static inline std::string BuildBeginnerUnattendXml(const WinNtSetupOptions& opt,
     const char* arch = isX86 ? "x86" : "amd64";
     std::string user = opt.localUsername.empty() ? "Admin" : XmlEscape(opt.localUsername);
     std::string pass = XmlEscape(opt.localPassword);
-    std::string comp = opt.computerName.empty() ? "WIN-STUDIO" : XmlEscape(opt.computerName);
+    std::string comp = opt.computerName.empty() ? "WIN-BOOTDECK" : XmlEscape(opt.computerName);
     std::string loc  = opt.locale.empty() ? "en-US" : XmlEscape(opt.locale);
 
     std::string xml;

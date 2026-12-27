@@ -772,7 +772,7 @@ static int RunNativeBootUtilSelfTests() {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        printf("WinPE & WinNT Disk Studio (Linux CLI) v%s — WinPE 7-11 + EasyBCD/BOOTICE + Native C++ Boot/Disk Utils\n"
+        printf("BootDeck (Linux CLI) v%s — WinPE 7-11 + EasyBCD/BOOTICE + Native C++ Boot/Disk Utils\n"
                "Usage:\n"
                "  %s --version\n"
                "  %s --self-test\n"
@@ -793,7 +793,7 @@ int main(int argc, char** argv) {
     }
     std::string cmd = argv[1];
     if (cmd == "--version") {
-        printf("WinPE11DiskPatcher %s (Linux CLI, WinPE 7-11, Native C++ Boot/Disk Utils)\n", WPP_VERSION_STR);
+        printf("BootDeck %s (Linux CLI, WinPE 7-11, EasyBCD/BOOTICE, Native C++ Boot/Disk Utils)\n", WPP_VERSION_STR);
         return 0;
     }
     if (cmd == "--self-test") {

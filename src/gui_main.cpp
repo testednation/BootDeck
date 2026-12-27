@@ -1012,7 +1012,7 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
     mk(1, L"EDIT", L"Admin", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 770, 302, 88, 24, IDC_WN_EDIT_USER,
        L"Local Administrator username created automatically on first boot.");
     mk(1, L"STATIC", L"PC:", 0, 0, 864, 306, 24, 20, 0);
-    mk(1, L"EDIT", L"WIN-STUDIO", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 890, 302, 96, 24, IDC_WN_EDIT_PCNAME,
+    mk(1, L"EDIT", L"WIN-BOOTDECK", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 890, 302, 96, 24, IDC_WN_EDIT_PCNAME,
        L"Computer hostname set during Windows setup.");
 
     mk(1, L"STATIC", L"Custom XML:", 0, 0, 510, 336, 86, 20, 0);
@@ -1146,7 +1146,7 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
     SendMessageW(hElem, CB_SETCURSEL, 2, 0);
 
     mk(2, L"STATIC", L"Value:", 0, 0, 576, 386, 44, 22, 0);
-    mk(2, L"EDIT", L"Windows 11 Pro (Studio)", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 622, 382, 366, 26, IDC_BCD_EDIT_VAL,
+    mk(2, L"EDIT", L"Windows 11 Pro (BootDeck)", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 622, 382, 366, 26, IDC_BCD_EDIT_VAL,
        L"Value to write (yes/no, legacy/standard, minimal/network, partition=E:, vhd=[E:]\\win.vhdx, ramdisk=[E:]\\boot.wim, or text).");
 
     mkBtn(2, L"Set Element (/set)", 92,  420, 160, 30, IDC_BCD_BTN_SET,        BtnTheme::Violet,  L"Write this expert element directly into the BCD hive (native bcdedit /set).");
@@ -1166,7 +1166,7 @@ static void CreateStudioControls(HWND hwnd, HINSTANCE hInst) {
           L"List all drive letters, volume labels, filesystems (NTFS/FAT32), and sizes.");
 
     mk(3, L"STATIC", L"VHDX Path:", 0, 0, 394, 160, 76, 22, 0);
-    mk(3, L"EDIT", L"C:\\WinPE_Studio.vhdx", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 474, 156, 408, 26, IDC_DP_EDIT_VHD,
+    mk(3, L"EDIT", L"C:\\BootDeck_Disk.vhdx", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 474, 156, 408, 26, IDC_DP_EDIT_VHD,
        L"Path to create, mount, or detach a virtual hard disk (.vhdx or .vhd).");
     mkBtn(3, L"Save...", 890, 156, 96, 26, IDC_DP_BTN_SAVE_VHD, BtnTheme::Slate, L"Choose a .vhdx or .vhd file location.");
 
@@ -1329,8 +1329,8 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 Gdiplus::Font fSub(&ff, 12.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
                 Gdiplus::SolidBrush wBr(Gdiplus::Color(255, 255, 255, 255));
                 Gdiplus::SolidBrush sBr(Gdiplus::Color(235, 207, 232, 255));
-                g.DrawString(L"WinPE & WinNT Disk Studio", -1, &fTitle, Gdiplus::PointF(76.0f, 10.0f), &wBr);
-                g.DrawString(L"WinPE 7-11 Persistent Installer  |  WinNTSetup OS Deployer  |  Native C++ BCD, DiskPart & Boot Utils",
+                g.DrawString(L"BootDeck", -1, &fTitle, Gdiplus::PointF(76.0f, 10.0f), &wBr);
+                g.DrawString(L"WinPE 7-11 Persistent Installer  |  WinNTSetup + Boot-Only  |  EasyBCD/BOOTICE BCD Studio  |  Native C++ Disk Utils",
                              -1, &fSub, Gdiplus::PointF(77.0f, 40.0f), &sBr);
 
                 // Crisp emerald/glass version + arch pill on right
@@ -2039,7 +2039,7 @@ static bool CaptureWindowToPng(HWND hwnd, const wchar_t* outPng) {
 }
 
 static int RunSelfTest() {
-    printf("WinPE & WinNT Disk Studio v%s self-test\n", WPP_VERSION_STR);
+    printf("BootDeck v%s self-test\n", WPP_VERSION_STR);
     if (kEmbeddedPersistSvcSize < 1024 || kEmbeddedPersistSvcData[0] != 'M' || kEmbeddedPersistSvcData[1] != 'Z' ||
         kEmbeddedPersistSvc32Size < 1024 || kEmbeddedPersistSvc32Data[0] != 'M' || kEmbeddedPersistSvc32Data[1] != 'Z') {
         printf("[FAIL] Embedded WinPEPersistSvc x64/x86 invalid\n");
@@ -2060,10 +2060,10 @@ static int RunSelfTest() {
 
     // Verify WinNTSetup beginner unattend.xml generator
     winpe::winnt::WinNtSetupOptions wo;
-    wo.localUsername = "StudioUser";
-    wo.computerName  = "WIN11-STUDIO";
+    wo.localUsername = "BootDeckUser";
+    wo.computerName  = "WIN11-BOOTDECK";
     std::string xml = winpe::winnt::BuildBeginnerUnattendXml(wo, false);
-    if (xml.find("StudioUser") == std::string::npos || xml.find("HideOnlineAccountScreens") == std::string::npos) {
+    if (xml.find("BootDeckUser") == std::string::npos || xml.find("HideOnlineAccountScreens") == std::string::npos) {
         printf("[FAIL] WinNTSetup unattend.xml generator mismatch\n");
         return 1;
     }
@@ -2077,7 +2077,7 @@ static int RunSelfTest() {
     }
     wchar_t tmpDirW[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmpDirW);
-    std::string tmpBase = WToUtf8(tmpDirW) + "wpp_studio_selftest_";
+    std::string tmpBase = WToUtf8(tmpDirW) + "bootdeck_selftest_";
     std::string gptFile = tmpBase + "gpt.img";
     std::vector<winpe::bootutil::GptPartSpec> parts = {
         { winpe::bootutil::kGuidTypeEfiSystem, "22334455-6677-8899-aabb-ccddeeff0001", 2048, 84047, 0, "ESP" },
@@ -2092,7 +2092,7 @@ static int RunSelfTest() {
     }
     std::string fatFile = tmpBase + "esp.fat32";
     winpe::bootutil::Fat32Volume fat;
-    const std::string payload = "MZ_STUDIO_FAT32_LFN_TEST";
+    const std::string payload = "MZ_BOOTDECK_FAT32_LFN_TEST";
     std::vector<uint8_t> rb;
     bool fatOk = fat.FormatImageFile(fatFile, 70000, "ESP") &&
                  fat.MkdirP("/EFI/Microsoft/Boot") &&
@@ -2140,7 +2140,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         if (_wcsicmp(argv[i], L"--version") == 0) {
             AttachConsole(ATTACH_PARENT_PROCESS);
             freopen("CONOUT$", "w", stdout);
-            printf("WinPE11DiskPatcher %s\n", WPP_VERSION_STR);
+            printf("BootDeck %s\n", WPP_VERSION_STR);
             if (argv) LocalFree(argv);
             return 0;
         } else if (_wcsicmp(argv[i], L"--self-test") == 0) {
@@ -2286,7 +2286,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     wc.hIcon         = g_app.hAppIcon;
     wc.hIconSm       = hSmlIcon ? hSmlIcon : g_app.hAppIcon;
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
-    wc.lpszClassName = L"WinPEWinNTStudioWnd";
+    wc.lpszClassName = L"BootDeckMainWnd";
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -2294,7 +2294,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     AdjustWindowRect(&wr, style, FALSE);
 
     HWND hwnd = CreateWindowExW(
-        0, wc.lpszClassName, L"WinPE & WinNT Disk Studio", style,
+        0, wc.lpszClassName, L"BootDeck", style,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top,
         NULL, NULL, hInst, NULL);

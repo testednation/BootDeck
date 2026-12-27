@@ -1,32 +1,32 @@
 <p align="center">
-  <img src="res/icon.png" width="136" height="136" alt="WinPE & WinNT Disk Studio Icon" />
+  <img src="res/icon.png" width="136" height="136" alt="BootDeck Icon" />
 </p>
 
-<h1 align="center">WinPE &amp; WinNT Disk Studio</h1>
+<h1 align="center">BootDeck</h1>
 
 <p align="center">
   <strong>All-in-one zero-dependency C++17 Win32 Studio &amp; Linux CLI: install any WinPE 7–11 (HBCD_PE, Sergei Strelec, Xemom1, XPE, ADK) permanently to disk, deploy full Windows 7–11 OS or repair Boot-Only (WinNTSetup-style), manage boot menus with EasyBCD &amp; BOOTICE features (VHDX, WIM RAMDisk, UEFI NVRAM, Backup/Restore), and run native C++ DiskPart, BootSect &amp; FAT32 with zero external EXEs.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/testednation/WinPE11DiskPatcher/releases/latest"><img src="https://img.shields.io/github/v/release/testednation/WinPE11DiskPatcher?style=flat-square&color=0284c7" alt="Latest Release" /></a>
+  <a href="https://github.com/testednation/BootDeck/releases/latest"><img src="https://img.shields.io/github/v/release/testednation/BootDeck?style=flat-square&color=0284c7" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Windows%20%26%20WinPE-7%20%7C%208%20%7C%208.1%20%7C%2010%20%7C%2011-059669?style=flat-square" alt="Windows and WinPE 7-11" />
   <img src="https://img.shields.io/badge/WinNTSetup%20%2B%20Boot--Only-Included-7c3aed?style=flat-square" alt="WinNTSetup and Boot-Only" />
   <img src="https://img.shields.io/badge/BCD%20Studio-EasyBCD%20%26%20BOOTICE-6d28d9?style=flat-square" alt="EasyBCD and BOOTICE BCD Studio" />
   <img src="https://img.shields.io/badge/Arch-x64%20%26%20x86-d97706?style=flat-square" alt="x64 and x86" />
   <img src="https://img.shields.io/badge/Dependencies-Zero%20(Stock%20Win32)-e11d48?style=flat-square" alt="Zero Dependencies" />
-  <a href="https://github.com/testednation/WinPE11DiskPatcher/actions"><img src="https://github.com/testednation/WinPE11DiskPatcher/actions/workflows/release.yml/badge.svg" alt="CI Status" /></a>
+  <a href="https://github.com/testednation/BootDeck/actions"><img src="https://github.com/testednation/BootDeck/actions/workflows/release.yml/badge.svg" alt="CI Status" /></a>
 </p>
 
 <p align="center">
-  <img src="screenshots/gui_tab1_winpe.png" alt="WinPE & WinNT Disk Studio — Tab 1: WinPE Persistent Installer" />
+  <img src="screenshots/gui_tab1_winpe.png" alt="BootDeck — Tab 1: WinPE Persistent Installer" />
 </p>
 
 ---
 
 ## Highlights
 
-- **Colorful, Beginner-Friendly 5-Tab Studio UI with Rich Tooltips** — hover over **any** tab, button, dropdown, text field, or checkbox for plain-English beginner guidance, paired with **live Green / Amber / Red traffic-light readiness dots** and a contextual tip bar.
+- **Colorful, Beginner-Friendly 5-Tab Deck UI with Rich Tooltips** — hover over **any** tab, button, dropdown, text field, or checkbox for plain-English beginner guidance, paired with **live Green / Amber / Red traffic-light readiness dots** and a contextual tip bar.
 - **Full WinNTSetup-Style Windows 7–11 OS Installer + Boot-Only Repair (`Tab 2`)** — auto-reads every edition from `install.wim` / `install.esd`, supports **Install Boot Only (Skip WIM)** to install/repair UEFI & Legacy BIOS bootloaders for any existing `\Windows` drive, **CompactOS** (`XPRESS4K / 8K / 16K / LZX`), **VHD/VHDX OS Install**, **1-Click Beginner `unattend.xml`** (skip OOBE + local Admin account), **Windows 11 TPM 2.0 / Secure Boot / RAM / CPU & Microsoft Account (`BypassNRO`) bypasses**, **Offline Tweaks** (BitLocker off, Classic Win11 Context Menu, Show Extensions, Telemetry/Hibernation toggles), **Offline Drivers**, and **`$OEM$` folders**.
 - **EasyBCD & BOOTICE Visual BCD Studio (`Tab 3`)** — ordered **Boot Menu Manager** (`Load Menu`, **Move Up / Down**, **Set Default**, **Clone Entry**, **Delete**, **Backup / Restore BCD** with `regf` verification), **1-Click Entry Creators** for **Windows OS**, **Flat-Boot WinPE**, **Native VHD/VHDX Boot** (`vhd=[host]\disk.vhdx`), and **WIM RAMDisk Boot** (`ramdisk=[host]\boot.wim,{ramdiskoptions}`), **Quick BOOTICE Toggles** (`Legacy F8 Menu`, `WinPE`, `NoIntegrity`, `TestSigning`, `DetectHAL`, `SafeBoot`, `Timeout`), **Live Motherboard UEFI NVRAM Inspector** (`BootOrder` / `Boot0000..BootFFFF` via stock `kernel32.dll`), plus **Native C++ `bcdboot`** and a **33-element BOOTICE Expert Editor**.
 - **Permanent WinPE 7–11 Disk Installer (`Tab 1`)** — turns **Hiren's BootCD PE (`HBCD_PE`)**, **Sergei Strelec (`SSTR`)**, **Xemom1 Universal WinPE (`W8PE/*.wim` + `PeSoft`)**, **Win10XPE / PhoenixPE**, **Gandalf**, **MediCat**, **Win7PE SE**, and **Microsoft ADK** into permanent flat-boot disk installations with zero kernel drivers (`WinPEPersistSvc.exe` x64/x86 embedded).
@@ -35,7 +35,7 @@
 
 ---
 
-## 1. Studio GUI Tour (All 5 Color-Coded Tabs)
+## 1. BootDeck GUI Tour (All 5 Color-Coded Tabs)
 
 ### Tab 1 — WinPE Persistent Installer *(Sky Blue)*
 Install any WinPE 7–11 WIM/ESD to an NTFS partition or bootable VHDX with FBWF disabled, 27 boot-start storage drivers, embedded `WinPEPersistSvc.exe` (x64/x86), automatic ISO companion copy (`Programs`, `HBCD_PE`, `PeSoft`, `MInst`), and `X:\`/`Y:\` mapping:
@@ -111,10 +111,10 @@ Deployed official **`HBCD_PE_x64_v2.0.2.iso`** (`4.24 GB` unpacked `boot.wim` + 
 ## 5. Quick Start, CLI Reference & Building from Source
 
 ### Download Precompiled Binaries
-Grab the latest portable ZIP or standalone executables from [GitHub Releases](https://github.com/testednation/WinPE11DiskPatcher/releases/latest) (`WinPE11DiskPatcher.exe` x64, `WinPE11DiskPatcher32.exe` x86, `WinPEPersistSvc.exe` x64/x86, `winpe11-patcher-linux`, and `SHA256SUMS.txt`).
+Grab the latest portable ZIP or standalone executables from [GitHub Releases](https://github.com/testednation/BootDeck/releases/latest) (`BootDeck.exe` x64, `BootDeck32.exe` x86, `WinPEPersistSvc.exe` x64/x86, `bootdeck-linux`, and `SHA256SUMS.txt`).
 
 ### Beginner Quick Start (Windows GUI)
-1. Run **`WinPE11DiskPatcher.exe`** as Administrator.
+1. Run **`BootDeck.exe`** as Administrator.
 2. Hover over any option for beginner tooltips, and watch the **Green / Amber / Red traffic dots**:
    - **Tab 1 (`WinPE Persistent`)**: Pick any WinPE `boot.wim` + target NTFS drive/VHDX -> click **Install & Patch WinPE to Disk**.
    - **Tab 2 (`WinNTSetup OS`)**: Pick Windows `install.wim`/`esd` -> choose Edition -> pick Boot + Install drives -> click **Setup Windows OS** — or click **Install Boot Only (Repair)** to rebuild UEFI/BIOS boot files for an existing `\Windows` installation without re-applying a WIM!
@@ -124,40 +124,40 @@ Grab the latest portable ZIP or standalone executables from [GitHub Releases](ht
 ### CLI Subcommands (Windows & Linux)
 ```bash
 # Inspect or patch WinPE 7-11
-WinPE11DiskPatcher.exe --inspect D:\HBCD_PE_x64\sources\boot.wim
-WinPE11DiskPatcher.exe --patch E:\
-./winpe11-patcher-linux --build-disk /path/to/boot.wim persistent_disk.img 2048
+BootDeck.exe --inspect D:\HBCD_PE_x64\sources\boot.wim
+BootDeck.exe --patch E:\
+./bootdeck-linux --build-disk /path/to/boot.wim persistent_disk.img 2048
 
 # EasyBCD & BOOTICE BCD Studio CLI (Windows & Linux)
-WinPE11DiskPatcher.exe --bcdedit /uefi-enum
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /backup C:\BCD_Backup.bcd
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /addvhd "Windows 11 To-Go" E: \Windows11.vhdx uefi
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /addwim "HBCD PE Rescue" E: \sources\boot.wim \Boot\boot.sdi uefi
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /moveup {guid}
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /clone {default} "Windows 11 Safe Test"
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /set {default} bootmenupolicy legacy
+BootDeck.exe --bcdedit /uefi-enum
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /backup C:\BCD_Backup.bcd
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /addvhd "Windows 11 To-Go" E: \Windows11.vhdx uefi
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /addwim "HBCD PE Rescue" E: \sources\boot.wim \Boot\boot.sdi uefi
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /moveup {guid}
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /clone {default} "Windows 11 Safe Test"
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /set {default} bootmenupolicy legacy
 
 # Built-in C++ boot & disk utilities (zero external EXEs)
-WinPE11DiskPatcher.exe --bcdboot E:\Windows /s W: /f ALL
-WinPE11DiskPatcher.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /enum all
-WinPE11DiskPatcher.exe --diskpart -c "list disk; list volume"
-WinPE11DiskPatcher.exe --bootsect /nt60 E: /mbr
-WinPE11DiskPatcher.exe --mkfat32 C:\esp_100mb.img 100 ESP
-WinPE11DiskPatcher.exe --apply-wim D:\sources\boot.wim 1 E:\
+BootDeck.exe --bcdboot E:\Windows /s W: /f ALL
+BootDeck.exe --bcdedit /store W:\EFI\Microsoft\Boot\BCD /enum all
+BootDeck.exe --diskpart -c "list disk; list volume"
+BootDeck.exe --bootsect /nt60 E: /mbr
+BootDeck.exe --mkfat32 C:\esp_100mb.img 100 ESP
+BootDeck.exe --apply-wim D:\sources\boot.wim 1 E:\
 
 # Linux native C++ boot/disk utility subcommands
-./winpe11-patcher-linux --bcdedit /createstore /tmp/BCD
-./winpe11-patcher-linux --bcdboot /tmp/BCD <disk-guid> <esp-guid> <os-guid> UEFI "Persistent WinPE"
-./winpe11-patcher-linux --diskpart -c 'create vdisk file="/tmp/d.img" maximum=128; convert gpt; create partition efi size=64; format quick fs=fat32 label="ESP"; create partition primary; list disk'
-./winpe11-patcher-linux --mkfat32 /tmp/esp.img 100 ESP
-./winpe11-patcher-linux --bootsect /nt60 /tmp/d.img /mbr
+./bootdeck-linux --bcdedit /createstore /tmp/BCD
+./bootdeck-linux --bcdboot /tmp/BCD <disk-guid> <esp-guid> <os-guid> UEFI "Persistent WinPE"
+./bootdeck-linux --diskpart -c 'create vdisk file="/tmp/d.img" maximum=128; convert gpt; create partition efi size=64; format quick fs=fat32 label="ESP"; create partition primary; list disk'
+./bootdeck-linux --mkfat32 /tmp/esp.img 100 ESP
+./bootdeck-linux --bootsect /nt60 /tmp/d.img /mbr
 
-# Capture all 5 Studio GUI tabs cleanly as PNGs
-WinPE11DiskPatcher.exe --shot-all C:\shots
+# Capture all 5 BootDeck GUI tabs cleanly as PNGs
+BootDeck.exe --shot-all C:\shots
 ```
 
 ### Build from Source
 ```bash
-make all      # Compiles x64/x86 WinPEPersistSvc + 5-tab Win32 Studio GUI + Linux CLI, runs PE import audit & self-test
-make dist     # Packages portable ZIP, standalone EXEs, Linux binary, and SHA256SUMS.txt
+make all      # Compiles x64/x86 WinPEPersistSvc + 5-tab BootDeck Win32 GUI + Linux CLI, runs PE import audit & self-test
+make dist     # Packages BootDeck portable ZIP, standalone EXEs, Linux binary, and SHA256SUMS.txt
 ```

@@ -1,5 +1,5 @@
-# WinPE & WinNT Disk Studio (WinPE 7-11 + WinNTSetup + Native C++ Boot/Disk Utils) - Build System
-VERSION := 2.1.0
+# BootDeck (WinPE 7-11 Persistent Installer + WinNTSetup + EasyBCD/BOOTICE BCD Studio + Native C++ Boot/Disk Utils)
+VERSION := 2.2.0
 
 CXX64   := x86_64-w64-mingw32-g++
 RC64    := x86_64-w64-mingw32-windres
@@ -22,7 +22,7 @@ GUI_LIBS := -lcomctl32 -lcomdlg32 -lshell32 -lole32 -luuid -ladvapi32 -luser32 -
 
 .PHONY: all clean audit test dist
 
-all: build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/winpe11-patcher-linux audit test
+all: build/BootDeck.exe build/BootDeck32.exe build/bootdeck-linux audit test
 
 build/obj-x64/app.res: res/app.rc res/app.manifest res/app.ico
 	@mkdir -p build/obj-x64
@@ -45,41 +45,41 @@ src/embedded_persist_svc.h: build/WinPEPersistSvc.exe build/WinPEPersistSvc32.ex
 
 BOOT_HDRS := src/patcher_core.h src/wim_parser.h src/gpt_mbr.h src/fat32_fs.h src/regf_hive.h src/bcd_utils.h src/win_diskpart.h src/winnt_setup.h
 
-build/WinPE11DiskPatcher.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x64/app.res
+build/BootDeck.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x64/app.res
 	@mkdir -p build
-	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va src/gui_main.cpp src/win32_patcher.cpp build/obj-x64/app.res -o build/WinPE11DiskPatcher-$(VERSION)-x64.exe $(GUI_LIBS)
-	cp -f build/WinPE11DiskPatcher-$(VERSION)-x64.exe $@
+	$(CXX64) $(WIN_COMMON) -Wl,--high-entropy-va src/gui_main.cpp src/win32_patcher.cpp build/obj-x64/app.res -o build/BootDeck-$(VERSION)-x64.exe $(GUI_LIBS)
+	cp -f build/BootDeck-$(VERSION)-x64.exe $@
 
-build/WinPE11DiskPatcher32.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x86/app.res
+build/BootDeck32.exe: src/gui_main.cpp src/win32_patcher.cpp $(BOOT_HDRS) src/embedded_persist_svc.h build/obj-x86/app.res
 	@mkdir -p build
-	$(CXX32) $(WIN_COMMON) src/gui_main.cpp src/win32_patcher.cpp build/obj-x86/app.res -o build/WinPE11DiskPatcher-$(VERSION)-x86.exe $(GUI_LIBS)
-	cp -f build/WinPE11DiskPatcher-$(VERSION)-x86.exe $@
+	$(CXX32) $(WIN_COMMON) src/gui_main.cpp src/win32_patcher.cpp build/obj-x86/app.res -o build/BootDeck-$(VERSION)-x86.exe $(GUI_LIBS)
+	cp -f build/BootDeck-$(VERSION)-x86.exe $@
 
-build/winpe11-patcher-linux: src/linux_cli.cpp $(BOOT_HDRS) src/embedded_persist_svc.h
+build/bootdeck-linux: src/linux_cli.cpp $(BOOT_HDRS) src/embedded_persist_svc.h
 	@mkdir -p build
 	$(CXXLIN) -std=c++17 -Wall -Wextra -Wno-unused-parameter -O2 src/linux_cli.cpp -lhivex -o $@
 
-audit: build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
+audit: build/BootDeck.exe build/BootDeck32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe
 	@echo "=== PE Zero-Dependency Import Audit ==="
-	@! $(DUMP64) -p build/WinPE11DiskPatcher.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
-	@! $(DUMP32) -p build/WinPE11DiskPatcher32.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
+	@! $(DUMP64) -p build/BootDeck.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
+	@! $(DUMP32) -p build/BootDeck32.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
 	@! $(DUMP64) -p build/WinPEPersistSvc.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
 	@! $(DUMP32) -p build/WinPEPersistSvc32.exe | grep -iE "DLL Name:.*(libgcc|libstdc|libwinpthread)"
-	@echo "[PASS] Zero non-Windows DLL dependencies across x64, x86, and WinPEPersistSvc (x64 + x86)."
+	@echo "[PASS] Zero non-Windows DLL dependencies across BootDeck x64, x86, and WinPEPersistSvc (x64 + x86)."
 
-test: build/winpe11-patcher-linux
-	./build/winpe11-patcher-linux --self-test
+test: build/bootdeck-linux
+	./build/bootdeck-linux --self-test
 
 dist: all
-	@rm -rf build/dist && mkdir -p build/dist/WinPE11DiskPatcher-$(VERSION)
-	cp build/WinPE11DiskPatcher.exe build/WinPE11DiskPatcher32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe README.md build/dist/WinPE11DiskPatcher-$(VERSION)/
-	cp build/WinPE11DiskPatcher-$(VERSION)-x64.exe build/dist/
-	cp build/WinPE11DiskPatcher-$(VERSION)-x86.exe build/dist/
+	@rm -rf build/dist && mkdir -p build/dist/BootDeck-$(VERSION)
+	cp build/BootDeck.exe build/BootDeck32.exe build/WinPEPersistSvc.exe build/WinPEPersistSvc32.exe README.md build/dist/BootDeck-$(VERSION)/
+	cp build/BootDeck-$(VERSION)-x64.exe build/dist/
+	cp build/BootDeck-$(VERSION)-x86.exe build/dist/
 	cp build/WinPEPersistSvc.exe build/dist/WinPEPersistSvc-$(VERSION)-x64.exe
 	cp build/WinPEPersistSvc32.exe build/dist/WinPEPersistSvc-$(VERSION)-x86.exe
-	cp build/winpe11-patcher-linux build/dist/winpe11-patcher-linux-$(VERSION)-x64
-	cd build/dist/WinPE11DiskPatcher-$(VERSION) && zip -r9 ../WinPE11DiskPatcher-$(VERSION).zip .
-	cd build/dist && sha256sum WinPE11DiskPatcher-$(VERSION).zip WinPE11DiskPatcher-$(VERSION)-x64.exe WinPE11DiskPatcher-$(VERSION)-x86.exe WinPEPersistSvc-$(VERSION)-x64.exe WinPEPersistSvc-$(VERSION)-x86.exe winpe11-patcher-linux-$(VERSION)-x64 > SHA256SUMS.txt
+	cp build/bootdeck-linux build/dist/bootdeck-linux-$(VERSION)-x64
+	cd build/dist/BootDeck-$(VERSION) && zip -r9 ../BootDeck-$(VERSION).zip .
+	cd build/dist && sha256sum BootDeck-$(VERSION).zip BootDeck-$(VERSION)-x64.exe BootDeck-$(VERSION)-x86.exe WinPEPersistSvc-$(VERSION)-x64.exe WinPEPersistSvc-$(VERSION)-x86.exe bootdeck-linux-$(VERSION)-x64 > SHA256SUMS.txt
 	cat build/dist/SHA256SUMS.txt
 
 clean:
